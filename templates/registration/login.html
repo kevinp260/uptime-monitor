@@ -1,0 +1,21 @@
+{% extends "monitoring/base.html" %}
+{% block title %}Sign in · Uptime Monitor{% endblock %}
+{% block content %}
+<main class="auth-shell">
+  <section class="card auth-card">
+    <div class="eyebrow">Private operations console</div>
+    <h1>Sign in</h1>
+    <p class="muted">Use your Django administrator account.</p>
+    {% if form.errors %}<div class="alert alert-error">The username or password was incorrect.</div>{% endif %}
+    <form method="post" class="form-stack">
+      {% csrf_token %}
+      <label for="id_username">Username</label>
+      <input class="field-control" type="text" name="username" autofocus autocapitalize="none" autocomplete="username" required id="id_username">
+      <label for="id_password">Password</label>
+      <input class="field-control" type="password" name="password" autocomplete="current-password" required id="id_password">
+      {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+      <button class="button button-primary" type="submit">Sign in</button>
+    </form>
+  </section>
+</main>
+{% endblock %}
