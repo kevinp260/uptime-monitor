@@ -9,7 +9,7 @@ Run this monitor on a different server and failure domain from the applications 
 - VPS/server A: this uptime monitor
 - VPS/server B/C/etc.: production websites and APIs
 
-If the monitored VPS loses power, networking, or its reverse proxy, the monitor must still be alive to send the alert. This application also cannot detect the total loss of its own host, so configure one independent third-party uptime check against `https://monitor.example.com/healthz`.
+If the monitored VPS loses power, networking, or its reverse proxy, the monitor must still be alive to send the alert. This application also cannot detect the total loss of its own host, so configure one independent third-party uptime check against `https://monitor.kvn.onl/healthz`.
 
 ## What it does
 
@@ -68,7 +68,7 @@ Requirements: Docker Engine with the Compose plugin, a DNS record for the monito
    docker compose exec web python manage.py createsuperuser
    ```
 
-4. During initial verification, open `http://127.0.0.1:8000/login/` through an SSH tunnel or on the host. For production, configure HTTPS through the reverse proxy below.
+4. Configure the HTTPS reverse proxy below, then open `https://monitor.kvn.onl/login/`.
 
 5. Sign in, choose **Add monitor**, enter a name and complete public URL, and save. Enabled monitors are due immediately and normally show a result after the next one-minute dispatcher cycle. **Check now** enqueues a worker task and returns immediately.
 
@@ -79,7 +79,7 @@ docker compose ps
 docker compose logs --tail=200 web
 docker compose logs --tail=200 worker
 docker compose logs --tail=200 beat
-curl -fsS http://127.0.0.1:8000/healthz
+curl -fsS https://monitor.kvn.onl/healthz
 ```
 
 ## Local development without Compose
@@ -158,17 +158,19 @@ For a trusted internal network, `ALLOW_PRIVATE_TARGETS=true` allows private targ
 
 ## Production reverse proxy and HTTPS
 
-The example [Nginx configuration](deploy/nginx.conf) proxies `monitor.example.com` to the loopback-only Compose port and supplies forwarded host, protocol, and client address headers.
+The example [Nginx configuration](deploy/nginx.conf) is an HTTP-only bootstrap server that proxies `monitor.kvn.onl` to the loopback-only Compose port and supplies forwarded host, protocol, and client address headers. It intentionally contains no certificate paths or port 443 listener; Certbot adds those.
 
 At a high level:
 
-1. Install Nginx and Certbot on the host.
-2. Point the DNS A/AAAA record at this independent monitor VPS.
-3. Install the HTTP server block, run `nginx -t`, and reload Nginx.
-4. Obtain a certificate with Certbot's Nginx or webroot flow.
-5. Enable the HTTPS block and reload after another `nginx -t`.
+1. Install Nginx, Certbot, and Certbot's Nginx plugin on the host.
+2. Point the DNS A/AAAA record for `monitor.kvn.onl` at this independent monitor VPS.
+3. Install and enable the supplied HTTP server block, run `nginx -t`, and reload Nginx.
+4. Run `sudo certbot --nginx -d monitor.kvn.onl --redirect`.
+5. Run `nginx -t` again, reload Nginx if needed, and verify automatic renewal with `sudo certbot renew --dry-run`.
 
-Set `ALLOWED_HOSTS=monitor.example.com,127.0.0.1,localhost` and `CSRF_TRUSTED_ORIGINS=https://monitor.example.com`. Django trusts `X-Forwarded-Proto` in production and uses secure session and CSRF cookies. The example redirects HTTP to HTTPS and enables HSTS only on the TLS virtual host. Do not publish ports for PostgreSQL or Redis.
+Do not sign in over plain HTTP before the certificate is installed. The ACME challenge path is served directly by Nginx, while Django redirects other insecure application requests to HTTPS.
+
+Set `ALLOWED_HOSTS=monitor.kvn.onl,127.0.0.1,localhost` and `CSRF_TRUSTED_ORIGINS=https://monitor.kvn.onl`. Django trusts `X-Forwarded-Proto`, redirects any request not marked secure, uses secure session and CSRF cookies, and emits a one-year HSTS policy with `includeSubDomains` and `preload`. Nginx also redirects public HTTP before a request reaches Django. HSTS is emitted only by Django to avoid duplicate headers. Do not publish ports for PostgreSQL or Redis.
 
 ## Migrations and application updates
 
