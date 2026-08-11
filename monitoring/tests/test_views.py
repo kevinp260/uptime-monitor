@@ -1,0 +1,88 @@
+from unittest.mock import patch
+
+from django.contrib.auth import get_user_model
+from django.test import TestCase, override_settings
+from django.urls import reverse
+
+from monitoring.models import Monitor
+from monitoring.tests.factories import create_monitor
+
+
+class ViewTests(TestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user("owner", password="test-password")
+
+    def test_health_endpoint_is_public_and_minimal(self):
+        response = self.client.get(reverse("healthz"))
+        self.assertEqual(response.status_code, 200)
+        self.assertJSONEqual(response.content, {"status": "ok"})
+
+    def test_dashboard_requires_login(self):
+        response = self.client.get(reverse("monitoring:dashboard"))
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(reverse("login"), response.url)
+
+    def test_authenticated_user_can_create_database_backed_monitor(self):
+        self.client.force_login(self.user)
+        response = self.client.post(
+            reverse("monitoring:monitor_create"),
+            {
+                "name": "Production API",
+                "url": "https://api.example.com/healthz",
+                "enabled": "on",
+                "interval_seconds": "300",
+                "timeout_seconds": "10",
+                "failure_threshold": "2",
+                "recovery_threshold": "1",
+                "expected_status_min": "200",
+                "expected_status_max": "399",
+                "follow_redirects": "on",
+            },
+        )
+        monitor = Monitor.objects.get()
+        self.assertRedirects(response, reverse("monitoring:monitor_detail", args=[monitor.pk]))
+        self.assertEqual(monitor.name, "Production API")
+        self.assertIsNotNone(monitor.next_check_at)
+
+    @override_settings(ALLOW_PRIVATE_TARGETS=False)
+    def test_private_literal_cannot_be_registered(self):
+        self.client.force_login(self.user)
+        response = self.client.post(
+            reverse("monitoring:monitor_create"),
+            {
+                "name": "Metadata",
+                "url": "http://169.254.169.254/latest/meta-data",
+                "enabled": "on",
+                "interval_seconds": "300",
+                "timeout_seconds": "10",
+                "failure_threshold": "2",
+                "recovery_threshold": "1",
+                "expected_status_min": "200",
+                "expected_status_max": "399",
+                "follow_redirects": "on",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Private, local, and reserved")
+        self.assertFalse(Monitor.objects.exists())
+
+    def test_check_now_enqueues_background_task(self):
+        self.client.force_login(self.user)
+        monitor = create_monitor()
+        with patch("monitoring.views.check_monitor.delay") as delay:
+            response = self.client.post(reverse("monitoring:monitor_check_now", args=[monitor.pk]))
+        self.assertRedirects(response, reverse("monitoring:monitor_detail", args=[monitor.pk]))
+        delay.assert_called_once()
+
+    def test_toggle_requires_post(self):
+        self.client.force_login(self.user)
+        monitor = create_monitor()
+        response = self.client.get(reverse("monitoring:monitor_toggle", args=[monitor.pk]))
+        self.assertEqual(response.status_code, 405)
+
+    def test_check_history_is_paginated(self):
+        self.client.force_login(self.user)
+        monitor = create_monitor()
+        response = self.client.get(reverse("monitoring:check_history", args=[monitor.pk]))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["page_obj"].paginator.per_page, 50)

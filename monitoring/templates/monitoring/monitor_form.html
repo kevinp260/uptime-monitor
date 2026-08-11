@@ -1,0 +1,18 @@
+{% extends "monitoring/base.html" %}
+{% block title %}{{ title }} · Uptime Monitor{% endblock %}
+{% block content %}
+<main class="container narrow">
+  <a class="back-link" href="{% if monitor %}{% url 'monitoring:monitor_detail' monitor.pk %}{% else %}{% url 'monitoring:dashboard' %}{% endif %}">← Cancel</a>
+  <header class="form-header"><div class="eyebrow">Monitor configuration</div><h1>{{ title }}</h1><p class="muted">Targets are saved in PostgreSQL and checked by background workers.</p></header>
+  <form method="post" class="card form-card">
+    {% csrf_token %}
+    {% if form.non_field_errors %}<div class="alert alert-error">{{ form.non_field_errors }}</div>{% endif %}
+    <div class="field-group"><label for="{{ form.name.id_for_label }}">Name</label>{{ form.name }}{{ form.name.errors }}</div>
+    <div class="field-group"><label for="{{ form.url.id_for_label }}">URL</label>{{ form.url }}<div class="help">Use a complete public URL, such as https://example.com/healthz.</div>{{ form.url.errors }}</div>
+    <div class="form-grid"><div class="field-group"><label for="{{ form.interval_seconds.id_for_label }}">Check interval</label>{{ form.interval_seconds }}{{ form.interval_seconds.errors }}</div><div class="field-group"><label for="{{ form.timeout_seconds.id_for_label }}">Request timeout</label>{{ form.timeout_seconds }}{{ form.timeout_seconds.errors }}</div></div>
+    <label class="check-row">{{ form.enabled }} <span><strong>Enabled</strong><small>Schedule checks immediately after saving.</small></span></label>
+    <details class="advanced" {% if form.errors %}open{% endif %}><summary>Advanced failure detection</summary><div class="advanced-body"><div class="form-grid"><div class="field-group"><label for="{{ form.failure_threshold.id_for_label }}">Failure threshold</label>{{ form.failure_threshold }}<div class="help">{{ form.failure_threshold.help_text }}</div>{{ form.failure_threshold.errors }}</div><div class="field-group"><label for="{{ form.recovery_threshold.id_for_label }}">Recovery threshold</label>{{ form.recovery_threshold }}<div class="help">{{ form.recovery_threshold.help_text }}</div>{{ form.recovery_threshold.errors }}</div><div class="field-group"><label for="{{ form.expected_status_min.id_for_label }}">Minimum HTTP status</label>{{ form.expected_status_min }}{{ form.expected_status_min.errors }}</div><div class="field-group"><label for="{{ form.expected_status_max.id_for_label }}">Maximum HTTP status</label>{{ form.expected_status_max }}{{ form.expected_status_max.errors }}</div></div><label class="check-row">{{ form.follow_redirects }} <span><strong>Follow redirects</strong><small>Validate the final response status and every redirect target.</small></span></label></div></details>
+    <div class="form-actions"><button class="button button-primary" type="submit">Save monitor</button><a class="button" href="{% if monitor %}{% url 'monitoring:monitor_detail' monitor.pk %}{% else %}{% url 'monitoring:dashboard' %}{% endif %}">Cancel</a></div>
+  </form>
+</main>
+{% endblock %}

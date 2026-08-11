@@ -1,0 +1,38 @@
+{% extends "monitoring/base.html" %}
+{% block title %}Monitors · Uptime Monitor{% endblock %}
+{% block content %}
+<main class="container">
+  <header class="page-header">
+    <div>
+      <div class="eyebrow">Operations overview</div>
+      <h1>{% if down_count %}{{ down_count }} monitor{{ down_count|pluralize }} down{% else %}All monitored services are clear{% endif %}</h1>
+      <p class="muted">{{ enabled_count }} enabled · {{ monitors|length }} total</p>
+    </div>
+    <a class="button button-primary" href="{% url 'monitoring:monitor_create' %}">+ Add monitor</a>
+  </header>
+
+  {% if monitors %}
+  <section class="card table-card">
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Service</th><th>State</th><th>Last check</th><th>Result</th><th>Response</th><th>24h uptime (checks)</th></tr></thead>
+        <tbody>
+        {% for monitor in monitors %}
+          <tr class="row-{{ monitor.display_state|lower }}">
+            <td><a class="service-name" href="{% url 'monitoring:monitor_detail' monitor.pk %}">{{ monitor.name }}</a><div class="subtext truncate">{{ monitor.url }}</div></td>
+            <td><span class="badge badge-{{ monitor.display_state|lower }}">{{ monitor.display_state }}</span></td>
+            <td>{% if monitor.last_checked_at %}{{ monitor.last_checked_at|date:"M j, H:i:s" }}{% else %}Never{% endif %}</td>
+            <td>{% if monitor.last_status_code %}HTTP {{ monitor.last_status_code }}{% elif monitor.last_error %}<span title="{{ monitor.last_error }}">{{ monitor.last_error|truncatechars:38 }}</span>{% else %}—{% endif %}</td>
+            <td>{% if monitor.last_response_time_ms != None %}{{ monitor.last_response_time_ms }} ms{% else %}—{% endif %}</td>
+            <td>{% if monitor.uptime_24h != None %}{{ monitor.uptime_24h }}%{% else %}No data{% endif %}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+  {% else %}
+  <section class="card empty-state"><div class="empty-icon">↗</div><h2>No monitors yet</h2><p>Add a public HTTP or HTTPS URL. The worker will check it on the next scheduler cycle.</p><a class="button button-primary" href="{% url 'monitoring:monitor_create' %}">Add your first monitor</a></section>
+  {% endif %}
+</main>
+{% endblock %}

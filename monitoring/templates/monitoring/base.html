@@ -1,0 +1,28 @@
+{% load static %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Uptime Monitor{% endblock %}</title>
+  <link rel="stylesheet" href="{% static 'monitoring.css' %}">
+</head>
+<body>
+  {% if user.is_authenticated %}
+  <header class="topbar">
+    <a class="brand" href="{% url 'monitoring:dashboard' %}"><span class="brand-mark" aria-hidden="true">↗</span> Uptime Monitor</a>
+    <nav aria-label="Main navigation">
+      <a href="{% url 'monitoring:dashboard' %}">Monitors</a>
+      <a href="{% url 'monitoring:incident_history' %}">Incidents</a>
+      <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="link-button" type="submit">Sign out</button></form>
+    </nav>
+  </header>
+  {% endif %}
+  {% if messages %}
+  <div class="message-stack" aria-live="polite">
+    {% for message in messages %}<div class="alert {% if message.tags == 'error' %}alert-error{% else %}alert-success{% endif %}">{{ message }}</div>{% endfor %}
+  </div>
+  {% endif %}
+  {% block content %}{% endblock %}
+</body>
+</html>

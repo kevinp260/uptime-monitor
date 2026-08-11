@@ -1,0 +1,41 @@
+{% extends "monitoring/base.html" %}
+{% load monitoring_tags %}
+{% block title %}{{ monitor.name }} · Uptime Monitor{% endblock %}
+{% block content %}
+<main class="container">
+  <header class="page-header detail-header">
+    <div><a class="back-link" href="{% url 'monitoring:dashboard' %}">← All monitors</a><div class="title-line"><h1>{{ monitor.name }}</h1><span class="badge badge-{{ monitor.display_state|lower }}">{{ monitor.display_state }}</span></div><a class="url-link" href="{{ monitor.url }}" rel="noreferrer" target="_blank">{{ monitor.url }} ↗</a></div>
+    <div class="actions">
+      <form method="post" action="{% url 'monitoring:monitor_check_now' monitor.pk %}">{% csrf_token %}<button class="button button-primary" {% if not monitor.enabled %}disabled{% endif %}>Check now</button></form>
+      <a class="button" href="{% url 'monitoring:monitor_edit' monitor.pk %}">Edit</a>
+      <form method="post" action="{% url 'monitoring:monitor_toggle' monitor.pk %}">{% csrf_token %}<button class="button">{% if monitor.enabled %}Disable{% else %}Enable{% endif %}</button></form>
+    </div>
+  </header>
+
+  <section class="metrics-grid">
+    <div class="metric card"><span>Last checked</span><strong>{% if monitor.last_checked_at %}{{ monitor.last_checked_at|date:"M j, Y H:i:s" }}{% else %}Never{% endif %}</strong></div>
+    <div class="metric card"><span>Latest result</span><strong>{% if monitor.last_status_code %}HTTP {{ monitor.last_status_code }}{% elif monitor.last_error %}{{ monitor.last_error|truncatechars:30 }}{% else %}—{% endif %}</strong></div>
+    <div class="metric card"><span>Response time</span><strong>{% if monitor.last_response_time_ms != None %}{{ monitor.last_response_time_ms }} ms{% else %}—{% endif %}</strong></div>
+    <div class="metric card"><span>30-day uptime <small>(check-based)</small></span><strong>{% if uptime_30d != None %}{{ uptime_30d }}%{% else %}No data{% endif %}</strong></div>
+  </section>
+
+  {% if monitor.last_error %}<div class="alert alert-error"><strong>Latest error:</strong> {{ monitor.last_error }}</div>{% endif %}
+
+  <div class="two-column">
+    <section class="card panel">
+      <div class="panel-header"><h2>Recent checks</h2><a href="{% url 'monitoring:check_history' monitor.pk %}">View all</a></div>
+      <div class="table-wrap"><table><thead><tr><th>Time</th><th>Result</th><th>Response</th></tr></thead><tbody>
+      {% for check in recent_checks %}<tr><td>{{ check.checked_at|date:"M j, H:i:s" }}</td><td>{% if check.success %}<span class="text-up">✓ HTTP {{ check.status_code }}</span>{% else %}<span class="text-down">✕ {{ check.error_message|default:check.error_type|truncatechars:40 }}</span>{% endif %}</td><td>{% if check.response_time_ms != None %}{{ check.response_time_ms }} ms{% else %}—{% endif %}</td></tr>{% empty %}<tr><td colspan="3" class="empty-cell">No checks recorded.</td></tr>{% endfor %}
+      </tbody></table></div>
+    </section>
+    <section class="card panel">
+      <div class="panel-header"><h2>Recent incidents</h2><a href="{% url 'monitoring:incident_history' %}?monitor={{ monitor.pk }}">View all</a></div>
+      <div class="table-wrap"><table><thead><tr><th>Started</th><th>Status</th><th>Duration</th></tr></thead><tbody>
+      {% for incident in recent_incidents %}<tr><td>{{ incident.started_at|date:"M j, H:i" }}</td><td>{% if incident.resolved_at %}<span class="badge badge-up">RESOLVED</span>{% else %}<span class="badge badge-down">OPEN</span>{% endif %}</td><td>{{ incident.duration|duration }}</td></tr>{% empty %}<tr><td colspan="3" class="empty-cell">No incidents recorded.</td></tr>{% endfor %}
+      </tbody></table></div>
+    </section>
+  </div>
+
+  <section class="card panel config-panel"><div class="panel-header"><h2>Configuration</h2></div><dl class="config-grid"><div><dt>Interval</dt><dd>{{ monitor.interval_seconds }} seconds</dd></div><div><dt>Timeout</dt><dd>{{ monitor.timeout_seconds }} seconds</dd></div><div><dt>Failure threshold</dt><dd>{{ monitor.failure_threshold }}</dd></div><div><dt>Recovery threshold</dt><dd>{{ monitor.recovery_threshold }}</dd></div><div><dt>Accepted status</dt><dd>{{ monitor.expected_status_min }}–{{ monitor.expected_status_max }}</dd></div><div><dt>Follow redirects</dt><dd>{{ monitor.follow_redirects|yesno:"Yes,No" }}</dd></div><div><dt>Failure streak</dt><dd>{{ monitor.consecutive_failures }}</dd></div><div><dt>Success streak</dt><dd>{{ monitor.consecutive_successes }}</dd></div></dl><a class="danger-link" href="{% url 'monitoring:monitor_delete' monitor.pk %}">Permanently delete monitor…</a></section>
+</main>
+{% endblock %}
