@@ -1,0 +1,23 @@
+{% load static %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0f14">
+  <title>Offline · Uptime Monitor</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="{% static 'icons/uptime-32.png' %}">
+  <link rel="stylesheet" href="{% static 'monitoring.css' %}">
+</head>
+<body>
+  <main class="auth-shell">
+    <section class="card auth-card">
+      <img class="auth-app-icon" src="{% static 'icons/uptime-192.png' %}" width="64" height="64" alt="">
+      <div class="eyebrow">Connection unavailable</div>
+      <h1>Uptime Monitor is offline</h1>
+      <p class="muted">This device cannot reach the monitoring server. Your server-side checks continue running if the server itself is online.</p>
+      <a class="button button-primary" href="/">Try again</a>
+    </section>
+  </main>
+</body>
+</html>

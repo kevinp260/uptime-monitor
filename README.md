@@ -24,6 +24,7 @@ If the monitored VPS loses power, networking, or its reverse proxy, the monitor 
 - Celery Beat scheduling, separate Celery check jobs, Redis broker, and PostgreSQL persistence
 - Ninety-day check-result retention by default; incident history is retained
 - Public minimal `GET /healthz` endpoint
+- Installable PWA with a purpose-built icon and a privacy-safe offline shell
 
 ## Architecture
 
@@ -71,6 +72,12 @@ Requirements: Docker Engine with the Compose plugin, a DNS record for the monito
 4. Configure the HTTPS reverse proxy below, then open `https://monitor.kvn.onl/login/`.
 
 5. Sign in, choose **Add monitor**, enter a name and complete public URL, and save. Enabled monitors are due immediately and normally show a result after the next one-minute dispatcher cycle. **Check now** enqueues a worker task and returns immediately.
+
+### Install on a phone or desktop
+
+Once HTTPS is active, open `https://monitor.kvn.onl` in a current browser and use **Install app** or **Add to Home Screen** from the browser menu. The installed app opens in its own window with the Uptime Monitor icon and includes shortcuts for adding a monitor and viewing incidents where the platform supports them.
+
+The PWA never stores authenticated dashboards, monitor results, or incident data in its cache. If the device is offline, it shows a generic connection screen rather than stale operational data. Installing or uninstalling the PWA has no effect on Celery: monitoring and alerts continue on the server.
 
 Useful status commands:
 
