@@ -77,7 +77,8 @@ class ViewTests(TestCase):
     def test_toggle_requires_post(self):
         self.client.force_login(self.user)
         monitor = create_monitor()
-        response = self.client.get(reverse("monitoring:monitor_toggle", args=[monitor.pk]))
+        with self.assertLogs("django.request", level="WARNING"):
+            response = self.client.get(reverse("monitoring:monitor_toggle", args=[monitor.pk]))
         self.assertEqual(response.status_code, 405)
 
     def test_check_history_is_paginated(self):

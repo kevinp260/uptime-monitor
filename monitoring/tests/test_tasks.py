@@ -20,10 +20,12 @@ class CheckTaskTests(TestCase):
 
     def test_internal_checker_crash_does_not_mark_target_down(self):
         monitor = create_monitor(current_state=Monitor.State.UP, failure_threshold=1)
-        with patch("monitoring.tasks.check_http_monitor", side_effect=RuntimeError("checker bug")):
-            with self.assertRaisesMessage(RuntimeError, "checker bug"):
-                check_monitor.run(monitor.pk, str(uuid.uuid4()))
+        with self.assertLogs("monitoring.tasks", level="ERROR") as captured:
+            with patch("monitoring.tasks.check_http_monitor", side_effect=RuntimeError("checker bug")):
+                with self.assertRaisesMessage(RuntimeError, "checker bug"):
+                    check_monitor.run(monitor.pk, str(uuid.uuid4()))
         monitor.refresh_from_db()
+        self.assertIn("monitoring system internal failure", "\n".join(captured.output))
         self.assertEqual(monitor.current_state, Monitor.State.UP)
         self.assertEqual(monitor.consecutive_failures, 0)
         self.assertIsNone(monitor.check_lock_until)

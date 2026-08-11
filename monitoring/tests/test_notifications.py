@@ -63,13 +63,15 @@ class NotificationTests(TestCase):
 
     def test_delivery_failure_keeps_monitor_state_and_event_retryable(self):
         monitor, event = self.make_down_event()
-        with patch(
-            "monitoring.tasks.EmailNotificationProvider.send_down_alert",
-            side_effect=RuntimeError("SMTP unavailable"),
-        ):
-            result = send_notification_event.run(event.pk)
+        with self.assertLogs("monitoring.tasks", level="ERROR") as captured:
+            with patch(
+                "monitoring.tasks.EmailNotificationProvider.send_down_alert",
+                side_effect=RuntimeError("SMTP unavailable"),
+            ):
+                result = send_notification_event.run(event.pk)
         monitor.refresh_from_db()
         event.refresh_from_db()
+        self.assertIn("notification failed", "\n".join(captured.output))
         self.assertEqual(result["status"], "failed")
         self.assertEqual(monitor.current_state, "DOWN")
         self.assertEqual(event.status, NotificationEvent.Status.FAILED)
