@@ -7,6 +7,7 @@ from django.core.paginator import Paginator
 from django.db.models import Case, Count, IntegerField, Q, When
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.templatetags.static import static
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.dateparse import parse_date
@@ -19,6 +20,61 @@ from monitoring.tasks import check_monitor
 
 def healthz(request):
     return JsonResponse({"status": "ok"})
+
+
+def pwa_manifest(request):
+    return JsonResponse(
+        {
+            "id": "/",
+            "name": "Uptime Monitor",
+            "short_name": "Uptime",
+            "description": "Private self-hosted uptime monitoring dashboard.",
+            "start_url": reverse("monitoring:dashboard"),
+            "scope": "/",
+            "display": "standalone",
+            "background_color": "#0b0f14",
+            "theme_color": "#0b0f14",
+            "orientation": "any",
+            "icons": [
+                {
+                    "src": static("icons/uptime-192.png"),
+                    "sizes": "192x192",
+                    "type": "image/png",
+                    "purpose": "any",
+                },
+                {
+                    "src": static("icons/uptime-512.png"),
+                    "sizes": "512x512",
+                    "type": "image/png",
+                    "purpose": "any maskable",
+                },
+            ],
+            "shortcuts": [
+                {
+                    "name": "Add monitor",
+                    "short_name": "Add",
+                    "url": reverse("monitoring:monitor_create"),
+                },
+                {
+                    "name": "Incident history",
+                    "short_name": "Incidents",
+                    "url": reverse("monitoring:incident_history"),
+                },
+            ],
+        },
+        content_type="application/manifest+json",
+    )
+
+
+def service_worker(request):
+    response = render(request, "monitoring/service-worker.js", content_type="application/javascript")
+    response["Service-Worker-Allowed"] = "/"
+    response["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    return response
+
+
+def pwa_offline(request):
+    return render(request, "monitoring/offline.html")
 
 
 @login_required

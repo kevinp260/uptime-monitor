@@ -3,14 +3,24 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0f14">
+  <meta name="application-name" content="Uptime Monitor">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Uptime">
   <title>{% block title %}Uptime Monitor{% endblock %}</title>
+  <link rel="manifest" href="{% url 'pwa_manifest' %}">
+  <link rel="icon" type="image/png" sizes="32x32" href="{% static 'icons/uptime-32.png' %}">
+  <link rel="apple-touch-icon" sizes="180x180" href="{% static 'icons/uptime-180.png' %}">
   <link rel="stylesheet" href="{% static 'monitoring.css' %}">
+  <script src="{% static 'pwa.js' %}" defer></script>
 </head>
 <body>
   {% if user.is_authenticated %}
   <header class="topbar">
-    <a class="brand" href="{% url 'monitoring:dashboard' %}"><span class="brand-mark" aria-hidden="true">↗</span> Uptime Monitor</a>
+    <a class="brand" href="{% url 'monitoring:dashboard' %}"><img class="brand-app-icon" src="{% static 'icons/uptime-192.png' %}" width="30" height="30" alt=""> Uptime Monitor</a>
     <nav aria-label="Main navigation">
       <a href="{% url 'monitoring:dashboard' %}">Monitors</a>
       <a href="{% url 'monitoring:incident_history' %}">Incidents</a>

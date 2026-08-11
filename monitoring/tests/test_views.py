@@ -17,10 +17,38 @@ class ViewTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertJSONEqual(response.content, {"status": "ok"})
 
+    def test_pwa_manifest_is_public_and_installable(self):
+        response = self.client.get(reverse("pwa_manifest"))
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.headers["Content-Type"].startswith("application/manifest+json"))
+        manifest = response.json()
+        self.assertEqual(manifest["start_url"], "/")
+        self.assertEqual(manifest["display"], "standalone")
+        self.assertEqual({icon["sizes"] for icon in manifest["icons"]}, {"192x192", "512x512"})
+        self.assertIn("maskable", manifest["icons"][1]["purpose"])
+
+    def test_service_worker_is_public_and_does_not_cache_private_pages(self):
+        response = self.client.get(reverse("service_worker"))
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.headers["Content-Type"].startswith("application/javascript"))
+        self.assertEqual(response.headers["Service-Worker-Allowed"], "/")
+        self.assertContains(response, "Authenticated monitor and incident pages are deliberately never cached")
+        self.assertNotContains(response, 'caches.put(request')
+
+    def test_offline_page_is_public_and_generic(self):
+        response = self.client.get(reverse("pwa_offline"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Uptime Monitor is offline")
+
     def test_dashboard_requires_login(self):
         response = self.client.get(reverse("monitoring:dashboard"))
         self.assertEqual(response.status_code, 302)
         self.assertIn(reverse("login"), response.url)
+
+    def test_login_page_exposes_pwa_metadata(self):
+        response = self.client.get(reverse("login"))
+        self.assertContains(response, reverse("pwa_manifest"))
+        self.assertContains(response, "/static/pwa.js")
 
     def test_authenticated_user_can_create_database_backed_monitor(self):
         self.client.force_login(self.user)

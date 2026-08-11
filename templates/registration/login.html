@@ -1,8 +1,10 @@
 {% extends "monitoring/base.html" %}
+{% load static %}
 {% block title %}Sign in · Uptime Monitor{% endblock %}
 {% block content %}
 <main class="auth-shell">
   <section class="card auth-card">
+    <img class="auth-app-icon" src="{% static 'icons/uptime-192.png' %}" width="64" height="64" alt="">
     <div class="eyebrow">Private operations console</div>
     <h1>Sign in</h1>
     <p class="muted">Use your Django administrator account.</p>
