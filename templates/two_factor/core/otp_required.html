@@ -1,0 +1,10 @@
+{% extends "two_factor/_base_focus.html" %}
+
+{% block title %}Two-factor authentication required{% endblock %}
+
+{% block content %}
+  <div class="eyebrow">Account protection</div>
+  <h1>Two-factor authentication required</h1>
+  <p>This dashboard requires a verified time-based one-time-password device in addition to your password.</p>
+  <a href="{% url 'two_factor:setup' %}" class="button button-primary">Set up authenticator</a>
+{% endblock %}

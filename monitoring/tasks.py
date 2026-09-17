@@ -10,6 +10,7 @@ from django.utils import timezone
 
 from monitoring.models import CheckResult, Incident, NotificationEvent
 from monitoring.notifications.email import EmailNotificationProvider
+from monitoring.notifications.webpush import WebPushDeliveryError, WebPushNotificationProvider
 from monitoring.services.checker import check_http_monitor
 from monitoring.services.scheduler import (
     claim_due_monitors,
@@ -87,7 +88,10 @@ def _claim_notification_event(event_id):
             .filter(pk=event_id)
             .first()
         )
-        if not event or event.status == NotificationEvent.Status.SENT:
+        if not event or event.status in {
+            NotificationEvent.Status.SENT,
+            NotificationEvent.Status.FALLBACK,
+        }:
             return None
         if event.status == NotificationEvent.Status.PROCESSING and event.claimed_until and event.claimed_until > now:
             return None
@@ -104,13 +108,22 @@ def send_notification_event(event_id):
     if not event:
         return {"status": "skipped", "event_id": event_id}
 
-    provider = EmailNotificationProvider()
+    if event.provider == "email":
+        provider = EmailNotificationProvider()
+    elif event.provider == "webpush":
+        provider = WebPushNotificationProvider()
+    else:
+        provider = None
     try:
+        if provider is None:
+            raise RuntimeError(f"Unknown notification provider: {event.provider}")
         if event.event_type == NotificationEvent.EventType.DOWN:
             provider.send_down_alert(event.incident)
         else:
             provider.send_recovery_alert(event.incident)
     except Exception as exc:
+        if event.provider == "webpush":
+            return _fall_back_to_email(event, exc)
         logger.exception(
             "notification failed event_id=%s incident_id=%s provider=%s",
             event.pk,
@@ -148,6 +161,49 @@ def send_notification_event(event_id):
         event.event_type,
     )
     return {"status": "sent", "event_id": event_id}
+
+
+def _fall_back_to_email(event, error):
+    """Terminally close a push attempt and queue the idempotent email event."""
+
+    now = timezone.now()
+    with transaction.atomic():
+        push_event = NotificationEvent.objects.select_for_update().get(pk=event.pk)
+        push_event.status = NotificationEvent.Status.FALLBACK
+        push_event.attempted_at = now
+        push_event.claimed_until = None
+        push_event.error_message = str(error)[:1000]
+        push_event.save(update_fields=["status", "attempted_at", "claimed_until", "error_message"])
+        email_event, _ = NotificationEvent.objects.get_or_create(
+            incident_id=push_event.incident_id,
+            event_type=push_event.event_type,
+            provider="email",
+        )
+        transaction.on_commit(lambda: send_notification_event.delay(email_event.pk))
+    logger.warning(
+        "web push unavailable; email fallback queued event_id=%s incident_id=%s fallback_event_id=%s error_type=%s",
+        event.pk,
+        event.incident_id,
+        email_event.pk,
+        type(error).__name__,
+    )
+    return {"status": "fallback", "event_id": event.pk, "fallback_event_id": email_event.pk}
+
+
+@shared_task(name="monitoring.tasks.send_test_webpush")
+def send_test_webpush(user_id):
+    from django.contrib.auth import get_user_model
+
+    user = get_user_model().objects.filter(pk=user_id, is_active=True).first()
+    if not user:
+        return {"status": "skipped"}
+    try:
+        accepted = WebPushNotificationProvider().send_test_alert(user)
+    except WebPushDeliveryError as exc:
+        logger.warning("test web push failed user_id=%s error=%s", user_id, exc)
+        return {"status": "failed"}
+    logger.info("test web push sent user_id=%s accepted=%s", user_id, accepted)
+    return {"status": "sent", "accepted": accepted}
 
 
 @shared_task(name="monitoring.tasks.dispatch_pending_notifications")

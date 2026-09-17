@@ -1,6 +1,8 @@
 import uuid
 from datetime import timedelta
+from urllib.parse import urlsplit
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
@@ -152,6 +154,7 @@ class NotificationEvent(models.Model):
         PROCESSING = "PROCESSING", "Processing"
         SENT = "SENT", "Sent"
         FAILED = "FAILED", "Failed"
+        FALLBACK = "FALLBACK", "Fell back to another provider"
 
     incident = models.ForeignKey(Incident, on_delete=models.CASCADE, related_name="notification_events")
     event_type = models.CharField(max_length=12, choices=EventType.choices)
@@ -180,3 +183,39 @@ class NotificationEvent(models.Model):
         self.claimed_until = None
         self.error_message = str(message)[:1000]
         self.next_attempt_at = now + timedelta(seconds=min(3600, 60 * (2 ** min(self.attempts, 5))))
+
+
+class PushSubscription(models.Model):
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="push_subscriptions",
+    )
+    endpoint = models.URLField(max_length=4096, unique=True)
+    p256dh = models.CharField(max_length=512)
+    auth = models.CharField(max_length=256)
+    device_label = models.CharField(max_length=120, blank=True)
+    user_agent = models.CharField(max_length=500, blank=True)
+    active = models.BooleanField(default=True, db_index=True)
+    last_seen_at = models.DateTimeField(default=timezone.now)
+    disabled_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-active", "-last_seen_at", "-pk"]
+
+    def __str__(self):
+        label = self.device_label or "browser"
+        return f"Push subscription {self.pk or 'new'} ({label})"
+
+    def clean(self):
+        super().clean()
+        from monitoring.services.url_safety import UnsafeTargetError, validate_target_url
+
+        if urlsplit(self.endpoint).scheme != "https":
+            raise ValidationError({"endpoint": "Push subscription endpoints must use HTTPS."})
+        try:
+            validate_target_url(self.endpoint, resolve=False, allow_private=False)
+        except UnsafeTargetError as exc:
+            raise ValidationError({"endpoint": str(exc)}) from exc

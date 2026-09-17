@@ -1,0 +1,61 @@
+{% extends "monitoring/base.html" %}
+
+{% block title %}Notifications · Uptime Monitor{% endblock %}
+
+{% block content %}
+<main class="container narrow">
+  <div class="page-header">
+    <div>
+      <div class="eyebrow">Delivery</div>
+      <h1>Browser notifications</h1>
+      <p class="muted">Receive concise DOWN and RECOVERY alerts on this installed app or browser.</p>
+    </div>
+  </div>
+
+  <section
+    id="push-settings"
+    class="card form-card"
+    data-public-key="{{ vapid_public_key }}"
+    data-subscribe-url="{% url 'monitoring:push_subscription_create' %}"
+    data-unsubscribe-url="{% url 'monitoring:push_subscription_delete' %}"
+    data-test-url="{% url 'monitoring:push_notification_test' %}"
+  >
+    <form id="push-csrf-form">{% csrf_token %}</form>
+    {% if web_push_enabled %}
+      <p>Permission is granted per browser profile. Install the PWA from the private Tailscale address, then enable alerts on each device you want to receive them.</p>
+      <div class="actions push-actions">
+        <button id="push-enable" class="button button-primary" type="button">Enable on this device</button>
+        <button id="push-disable" class="button" type="button">Disable on this device</button>
+        <button id="push-test" class="button" type="button">Send test notification</button>
+      </div>
+      <p id="push-status" class="muted" role="status" aria-live="polite">Checking this browser…</p>
+    {% else %}
+      <div class="alert alert-error">Web Push is disabled on the server. Generate VAPID keys, add them to <code>.env</code>, and set <code>WEB_PUSH_ENABLED=true</code>.</div>
+    {% endif %}
+  </section>
+
+  <section class="card panel subscription-list">
+    <div class="panel-header"><h2>Registered devices</h2></div>
+    {% if subscriptions %}
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Device</th><th>Status</th><th>Last registered</th></tr></thead>
+          <tbody>
+            {% for subscription in subscriptions %}
+            <tr>
+              <td>{{ subscription.device_label|default:"Browser" }}</td>
+              <td>{% if subscription.active %}<span class="badge badge-up">ACTIVE</span>{% else %}<span class="badge badge-disabled">INACTIVE</span>{% endif %}</td>
+              <td>{{ subscription.last_seen_at|date:"Y-m-d H:i T" }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <p class="empty-cell">No browser has been registered yet.</p>
+    {% endif %}
+  </section>
+
+  <p class="help notification-note">A DOWN/RECOVERY push accepted by at least one device suppresses email. If no device accepts it, the persisted email fallback is queued automatically.</p>
+</main>
+{% endblock %}

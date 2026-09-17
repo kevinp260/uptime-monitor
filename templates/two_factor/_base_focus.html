@@ -1,0 +1,11 @@
+{% extends "two_factor/_base.html" %}
+{% load static %}
+
+{% block content_wrapper %}
+<main class="auth-shell">
+  <section class="card auth-card">
+    <img class="auth-app-icon" src="{% static 'icons/uptime-192.png' %}" width="64" height="64" alt="">
+    {% block content %}{% endblock %}
+  </section>
+</main>
+{% endblock %}
