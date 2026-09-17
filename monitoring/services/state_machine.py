@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 
+from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
@@ -14,6 +15,10 @@ class StateUpdate:
     incident_id: int | None = None
     notification_event_id: int | None = None
     duplicate: bool = False
+
+
+def _notification_provider():
+    return "webpush" if settings.WEB_PUSH_ENABLED else "email"
 
 
 def _incident_from_failure(monitor, outcome, checked_at):
@@ -88,7 +93,7 @@ def record_check_outcome(monitor_id, execution_id, outcome, *, checked_at=None):
                     event, _ = NotificationEvent.objects.get_or_create(
                         incident=incident,
                         event_type=NotificationEvent.EventType.RECOVERY,
-                        provider="email",
+                        provider=_notification_provider(),
                     )
                 else:
                     incident.save(update_fields=["recovery_count"])
@@ -128,7 +133,7 @@ def record_check_outcome(monitor_id, execution_id, outcome, *, checked_at=None):
             event, _ = NotificationEvent.objects.get_or_create(
                 incident=incident,
                 event_type=NotificationEvent.EventType.DOWN,
-                provider="email",
+                provider=_notification_provider(),
             )
 
     monitor.save(

@@ -1,0 +1,23 @@
+{% extends "two_factor/_base.html" %}
+{% load two_factor_tags %}
+
+{% block title %}Account security{% endblock %}
+
+{% block content %}
+  <div class="eyebrow">Account</div>
+  <h1>Account security</h1>
+  {% if default_device %}
+    <p>Two-factor authentication is active. Primary method: <strong>{{ default_device|as_action }}</strong>.</p>
+    <h2>Recovery codes</h2>
+    <p class="muted">You have {{ backup_tokens }} unused recovery code{{ backup_tokens|pluralize }}. Store them somewhere separate from this device.</p>
+    <a href="{% url 'two_factor:backup_tokens' %}" class="button">View or regenerate codes</a>
+    <div class="security-danger">
+      <h2>Disable two-factor authentication</h2>
+      <p class="muted">Disabling it immediately blocks normal dashboard use until you enroll again.</p>
+      <a href="{% url 'two_factor:disable' %}" class="button button-danger">Disable 2FA</a>
+    </div>
+  {% else %}
+    <p>Two-factor authentication is not configured. You must enroll an authenticator before accessing operational data.</p>
+    <a href="{% url 'two_factor:setup' %}" class="button button-primary">Set up authenticator</a>
+  {% endif %}
+{% endblock %}

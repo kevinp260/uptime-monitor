@@ -1,7 +1,7 @@
 {% load static %}
 "use strict";
 
-const CACHE_NAME = "uptime-monitor-shell-v1";
+const CACHE_NAME = "uptime-monitor-shell-v2";
 const STATIC_ASSETS = [
   "{% static 'monitoring.css' %}",
   "{% static 'pwa.js' %}",
@@ -47,4 +47,53 @@ self.addEventListener("fetch", (event) => {
     // Authenticated monitor and incident pages are deliberately never cached.
     event.respondWith(fetch(request).catch(() => caches.match("{% url 'pwa_offline' %}")));
   }
+});
+
+self.addEventListener("push", (event) => {
+  let payload = {
+    title: "Uptime Monitor",
+    body: "A monitor changed state.",
+    url: "/",
+    icon: "{% static 'icons/uptime-192.png' %}",
+    badge: "{% static 'icons/uptime-32.png' %}",
+  };
+  if (event.data) {
+    try {
+      payload = { ...payload, ...event.data.json() };
+    } catch (_error) {
+      payload.body = event.data.text().slice(0, 220);
+    }
+  }
+  event.waitUntil(
+    self.registration.showNotification(payload.title, {
+      body: payload.body,
+      tag: payload.tag || "uptime-monitor",
+      icon: payload.icon,
+      badge: payload.badge,
+      data: { url: payload.url || "/" },
+    })
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  let destination = "/";
+  try {
+    const candidate = new URL(event.notification.data?.url || "/", self.location.origin);
+    if (candidate.origin === self.location.origin) destination = candidate.href;
+  } catch (_error) {
+    destination = "/";
+  }
+
+  event.waitUntil(
+    clients.matchAll({ type: "window", includeUncontrolled: true }).then((windows) => {
+      for (const client of windows) {
+        if ("focus" in client) {
+          client.navigate(destination);
+          return client.focus();
+        }
+      }
+      return clients.openWindow(destination);
+    })
+  );
 });

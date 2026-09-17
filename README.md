@@ -1,6 +1,6 @@
 # Self-Hosted Uptime Monitor
 
-A small private operations tool that checks HTTP/HTTPS services, confirms failures, records incidents, and sends email only when a monitor becomes `DOWN` or recovers. Monitors are added through the authenticated web UI and stored in PostgreSQL; no target is hardcoded.
+A small private operations tool that checks HTTP/HTTPS services, confirms failures, records incidents, and alerts only when a monitor becomes `DOWN` or recovers. The management UI is intended to be reachable only through Tailscale, uses Django credentials plus TOTP, and can deliver Web Push notifications to an installed PWA. Monitors are stored in PostgreSQL; no target is hardcoded.
 
 ## The deployment rule that matters most
 
@@ -13,36 +13,41 @@ If the monitored VPS loses power, networking, or its reverse proxy, the monitor 
 
 ## What it does
 
-- Authenticated dashboard and simple monitor create/edit/enable/disable/delete UI
+- Tailscale-private dashboard and simple monitor create/edit/enable/disable/delete UI
+- Password plus authenticator-app TOTP for every dashboard and Django admin route
+- Installable PWA and Web Push alerts, with automatic persisted email fallback
 - HTTP status and response-time checks without downloading response bodies
 - Per-monitor intervals, timeouts, accepted status range, redirect behavior, and failure/recovery thresholds
 - Normalized HTTP, timeout, DNS, connection, TLS, invalid URL, and unknown network errors
 - Atomic outage confirmation, one open incident per monitor, and recovery tracking
-- One-time DOWN and RECOVERY SMTP alerts with a persisted retry outbox
+- One-time DOWN and RECOVERY alerts with a persisted, idempotent delivery outbox
 - Paginated check history, filterable incident history, and check-based uptime percentages
 - SSRF protection that rejects private, loopback, link-local, multicast, and reserved targets by default
 - Celery Beat scheduling, separate Celery check jobs, Redis broker, and PostgreSQL persistence
 - Ninety-day check-result retention by default; incident history is retained
-- Public minimal `GET /healthz` endpoint
+- Public minimal `GET /healthz` endpoint; every other public route returns 404
 - Installable PWA with a purpose-built icon and a privacy-safe offline shell
 
 ## Architecture
 
 ```text
-Browser -> Nginx/HTTPS -> Django + Gunicorn -> PostgreSQL
-                              |
+Public internet -> monitor.kvn.onl/healthz -> Nginx -> Gunicorn
+Public internet -> every other path ---------------------> 404
+
+Phone/browser -> Tailscale HTTPS -> 127.0.0.1:8080 Nginx -> Gunicorn -> PostgreSQL
+                                                        |
 Celery Beat -> due dispatcher -> Redis -> Celery worker -> target URLs
                                                  |
-                                  state/incident/outbox -> SMTP
+                           state/incident/outbox -> Web Push -> email fallback
 ```
 
 Beat asks for due monitors every 60 seconds. The dispatcher atomically advances each monitor's persisted `next_check_at` and enqueues one task per monitor. A database-backed, expiring execution claim prevents overlapping requests for the same monitor. The state machine writes the check result, counters, incident, and notification event in one transaction. SMTP happens afterward, never inside the monitor transaction.
 
-The pinned deployment stack uses Django 5.2 LTS, Celery 5.6, PostgreSQL 18, Redis 8.2, Gunicorn, and WhiteNoise. PostgreSQL and Redis have no published host ports in Compose.
+The pinned deployment stack uses Django 5.2 LTS, Celery 5.6, PostgreSQL 18, Redis 8.2, Gunicorn, and WhiteNoise. Gunicorn is published only on host loopback. PostgreSQL and Redis have no published host ports in Compose. Tailscale access is an additional network boundary, not a replacement for the application's password, OTP, CSRF, and HTTPS protections.
 
 ## Quick production-style setup with Docker Compose
 
-Requirements: Docker Engine with the Compose plugin, a DNS record for the monitor hostname, and outbound access to target sites and your SMTP server.
+Requirements: Docker Engine with the Compose plugin, Nginx, Certbot, Tailscale on the monitor host and your phone/computer, a DNS record for `monitor.kvn.onl`, and outbound access to target sites, browser push services, and your SMTP server.
 
 1. Copy and edit the environment file:
 
@@ -51,7 +56,9 @@ Requirements: Docker Engine with the Compose plugin, a DNS record for the monito
    python -c 'import secrets; print(secrets.token_urlsafe(64))'
    ```
 
-   Put the generated value in `SECRET_KEY`. Set a strong `POSTGRES_PASSWORD`, the real hostname, and the SMTP values. Django and the PostgreSQL container use the same `POSTGRES_*` settings, so there is no duplicate connection URL to maintain. Never commit `.env`.
+   Put the generated value in `SECRET_KEY`. Set a strong `POSTGRES_PASSWORD` and the SMTP values. Django and the PostgreSQL container use the same `POSTGRES_*` settings, so there is no duplicate connection URL to maintain. Never commit `.env`.
+
+   Join the host to your tailnet, find its full `*.ts.net` DNS name with `tailscale status`, and replace `monitor-host.your-tailnet.ts.net` in both `ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS`. Keep the public `monitor.kvn.onl` entries because the public health probe uses them.
 
 2. Build and start the stack:
 
@@ -63,19 +70,35 @@ Requirements: Docker Engine with the Compose plugin, a DNS record for the monito
 
    The web container runs database migrations before Gunicorn starts. Worker and Beat wait for the web health check, so they do not query an unmigrated database.
 
-3. Create the initial administrator:
+3. Generate one long-lived VAPID key pair:
+
+   ```bash
+   docker compose run --rm web python manage.py generate_vapid_keys
+   ```
+
+   Copy both printed values into `.env`, set `VAPID_SUBJECT` to a monitored `mailto:` address, and set `WEB_PUSH_ENABLED=true`. Keep the private key secret and backed up. Recreate the application services after changing `.env`:
+
+   ```bash
+   docker compose up -d --force-recreate web worker beat
+   ```
+
+4. Create the initial administrator:
 
    ```bash
    docker compose exec web python manage.py createsuperuser
    ```
 
-4. Configure the HTTPS reverse proxy below, then open `https://monitor.kvn.onl/login/`.
+5. Configure public Certbot and private Tailscale Serve as described below. Open the private URL printed by `tailscale serve`, for example `https://monitor-host.your-tailnet.ts.net/`. Starting at `/` ensures first-time users are sent directly into TOTP enrollment after entering their password.
 
-5. Sign in, choose **Add monitor**, enter a name and complete public URL, and save. Enabled monitors are due immediately and normally show a result after the next one-minute dispatcher cycle. **Check now** enqueues a worker task and returns immediately.
+6. Sign in with the superuser credentials. On the first login, scan the QR code into an authenticator app or password manager and verify one code. Save the generated recovery codes somewhere separate from your phone. Then choose **Add monitor**, enter a name and complete public URL, and save. Enabled monitors are due immediately and normally show a result after the next one-minute dispatcher cycle. **Check now** enqueues a worker task and returns immediately.
+
+7. Open **Notifications** from each private browser/PWA and select **Enable on this device**, then send a test. Browser permission and subscriptions are per origin and per browser profile.
 
 ### Install on a phone or desktop
 
-Once HTTPS is active, open `https://monitor.kvn.onl` in a current browser and use **Install app** or **Add to Home Screen** from the browser menu. The installed app opens in its own window with the Uptime Monitor icon and includes shortcuts for adding a monitor and viewing incidents where the platform supports them.
+Once Tailscale Serve is active, open the private `https://…ts.net` URL in a current browser and use **Install app** or **Add to Home Screen**. The installed app opens in its own window with the Uptime Monitor icon and includes shortcuts for adding a monitor and viewing incidents where supported.
+
+If you previously installed the PWA from `https://monitor.kvn.onl`, uninstall it and install again from the private Tailscale URL. A PWA, service worker, login session, notification permission, and push subscription are all tied to their web origin; they cannot migrate from the public hostname to the private hostname.
 
 The PWA never stores authenticated dashboards, monitor results, or incident data in its cache. If the device is offline, it shows a generic connection screen rather than stale operational data. Installing or uninstalling the PWA has no effect on Celery: monitoring and alerts continue on the server.
 
@@ -87,11 +110,13 @@ docker compose logs --tail=200 web
 docker compose logs --tail=200 worker
 docker compose logs --tail=200 beat
 curl -fsS https://monitor.kvn.onl/healthz
+curl -I https://monitor.kvn.onl/
+tailscale serve status
 ```
 
 ## Local development without Compose
 
-SQLite is allowed only for development/tests. Production uses PostgreSQL.
+This path is optional; the hosted deployment does not use a host virtual environment. A local `.venv` is ignored by Git and can be deleted at any time. SQLite is allowed only for development/tests; production uses PostgreSQL.
 
 ```bash
 python3 -m venv .venv
@@ -113,7 +138,7 @@ celery -A config beat -l INFO
 
 ## Adding and managing monitors
 
-The dashboard is private and requires Django authentication. There is no public registration. A monitor form exposes:
+The dashboard is private and requires a password plus a verified TOTP device. There is no public registration. A monitor form exposes:
 
 - name and HTTP/HTTPS URL
 - enabled state
@@ -124,6 +149,14 @@ The dashboard is private and requires Django authentication. There is no public 
 - redirect following
 
 The detail page provides **Check now**, edit, enable/disable, permanent deletion, recent checks, recent incidents, streak counters, and configuration. Permanent deletion cascades to history and requires a confirmation page; disabling preserves history.
+
+## Login, TOTP, and session behavior
+
+The initial user is created manually with Django's standard `createsuperuser`; no default password or automatic privileged account exists. All dashboard routes and `/admin/` require a verified OTP session. TOTP uses the standard authenticator format, so it works with authenticator apps and password managers that support six-digit time-based codes. Recovery codes are available under **Security**.
+
+The signed-in session uses Django's server-side session framework, secure/HttpOnly/SameSite cookies, and a sliding 90-day expiry. Activity extends the expiry; signing out, deleting the session server-side, changing relevant account state, or clearing browser data ends it. There is no permanent bearer token or secret embedded in the PWA. Tailscale access can also be revoked independently at the device or identity level.
+
+Receiving Web Push does not depend on the dashboard session staying logged in: the browser's push service can wake the service worker and show the alert. If the session has expired, opening that notification asks for password and TOTP again. The device must be connected to Tailscale to open the private dashboard link, but the notification itself may arrive over the browser vendor's normal push channel.
 
 ## How outage confirmation works
 
@@ -139,7 +172,13 @@ With the default failure threshold of 2:
 
 The task stores every actual result. Application exceptions before a real outcome are logged as internal failures and do not change the target's state. An execution UUID makes redelivered check jobs idempotent.
 
-## SMTP alerts
+## Web Push and SMTP fallback
+
+When Web Push is enabled, each DOWN or RECOVERY transition first attempts every active subscription. If at least one push service accepts the message, the event is complete and email is not sent. If there are no subscriptions or every attempt fails, the push event is terminally marked `FALLBACK` and one idempotent email event is queued. A `404` or `410` response from a push service deactivates that browser subscription. Delivery logs identify database rows, never endpoints or browser key material.
+
+Push messages contain only the monitor name, state, a concise cause/duration, and a private in-app path. They do not contain Python tracebacks or credentials. The private VAPID key lives only in `.env`; the public key is intentionally sent to the browser. If VAPID keys are changed, existing browser subscriptions should be disabled and registered again.
+
+SMTP remains the required fallback. Configure these values in `.env`:
 
 Configure these values in `.env`:
 
@@ -155,7 +194,7 @@ EMAIL_FROM=monitor@example.com
 ALERT_EMAIL_TO=owner@example.com,second-owner@example.com
 ```
 
-Use TLS or SSL, never both. Alert recipients may be comma-separated. A delivery error does not roll back or reopen an incident. The persisted notification event is marked failed and retried by the periodic dispatcher with bounded exponential backoff. Logs contain IDs and errors, not SMTP credentials.
+Use TLS or SSL, never both. Alert recipients may be comma-separated. An email delivery error does not roll back or reopen an incident. The persisted email event is marked failed and retried by the periodic dispatcher with bounded exponential backoff. Logs contain IDs and errors, not SMTP credentials.
 
 ## URL safety and private targets
 
@@ -165,19 +204,46 @@ For a trusted internal network, `ALLOW_PRIVATE_TARGETS=true` allows private targ
 
 ## Production reverse proxy and HTTPS
 
-The example [Nginx configuration](deploy/nginx.conf) is an HTTP-only bootstrap server that proxies `monitor.kvn.onl` to the loopback-only Compose port and supplies forwarded host, protocol, and client address headers. It intentionally contains no certificate paths or port 443 listener; Certbot adds those.
+The example [Nginx configuration](deploy/nginx.conf) contains two deliberately different listeners:
 
-At a high level:
+- Public port 80 for `monitor.kvn.onl`: ACME challenge files, exact `/healthz`, and `404` for everything else. It contains no certificate paths or port 443 listener; Certbot adds those.
+- Private `127.0.0.1:8080`: the complete application, reachable only on the host and used as Tailscale Serve's upstream.
 
-1. Install Nginx, Certbot, and Certbot's Nginx plugin on the host.
-2. Point the DNS A/AAAA record for `monitor.kvn.onl` at this independent monitor VPS.
-3. Install and enable the supplied HTTP server block, run `nginx -t`, and reload Nginx.
-4. Run `sudo certbot --nginx -d monitor.kvn.onl --redirect`.
-5. Run `nginx -t` again, reload Nginx if needed, and verify automatic renewal with `sudo certbot renew --dry-run`.
+### Public health endpoint and Certbot
 
-Do not sign in over plain HTTP before the certificate is installed. The ACME challenge path is served directly by Nginx, while Django redirects other insecure application requests to HTTPS.
+1. Point the public DNS A/AAAA records for `monitor.kvn.onl` at this independent monitor VPS.
+2. Install and enable the supplied Nginx server block, run `sudo nginx -t`, and reload Nginx.
+3. Run `sudo certbot --nginx -d monitor.kvn.onl --redirect`.
+4. Run `sudo nginx -t`, reload if needed, and verify renewal with `sudo certbot renew --dry-run`.
+5. Inspect the Certbot-created HTTPS server and retain the same exact `/healthz` proxy and catch-all `404` rule.
 
-Set `ALLOWED_HOSTS=monitor.kvn.onl,127.0.0.1,localhost` and `CSRF_TRUSTED_ORIGINS=https://monitor.kvn.onl`. Django trusts `X-Forwarded-Proto`, redirects any request not marked secure, uses secure session and CSRF cookies, and emits a one-year HSTS policy with `includeSubDomains` and `preload`. Nginx also redirects public HTTP before a request reaches Django. HSTS is emitted only by Django to avoid duplicate headers. Do not publish ports for PostgreSQL or Redis.
+Verify from a device that is not connected to Tailscale:
+
+```bash
+curl -fsS https://monitor.kvn.onl/healthz
+curl -I https://monitor.kvn.onl/
+curl -I https://monitor.kvn.onl/admin/
+```
+
+The first command must return `{"status":"ok"}`. The latter two must return `404`, not a redirect to login. Configure the independent third-party monitor against the exact health URL.
+
+### Private management access with Tailscale Serve
+
+Install [Tailscale](https://tailscale.com/docs/features/tailscale-serve) on the VPS and each authorized phone/computer, sign them into the same tailnet, and enable MagicDNS/HTTPS when prompted. Then run on the VPS:
+
+```bash
+sudo tailscale up
+sudo tailscale serve --bg --https=443 http://127.0.0.1:8080
+tailscale serve status
+```
+
+Use the `https://<node>.<tailnet>.ts.net` address printed by the command. Tailscale terminates a valid private HTTPS certificate and proxies only tailnet traffic to the loopback Nginx listener. Do not use `tailscale funnel`: Funnel is specifically for public exposure. Do not open port `8080` in the host firewall.
+
+Tailscale access-control policy still applies to Serve. On a shared tailnet, restrict TCP 443 on this node to your identity or chosen devices in the Tailscale admin policy. Test the policy from an allowed device and from a tailnet identity/device that should be denied before relying on it.
+
+Set `ALLOWED_HOSTS` to both `monitor.kvn.onl` and the exact Tailscale DNS hostname. Add both corresponding `https://` origins to `CSRF_TRUSTED_ORIGINS`. Django trusts the proxy's HTTPS header, uses secure cookies, and emits the configured HSTS policy. The private Nginx listener adds a same-origin CSP compatible with the local PWA and push subscription calls.
+
+This application remains secure even if a tailnet member discovers the private URL because Django authentication, TOTP, CSRF, and normal authorization still apply. Tailscale is the outer network boundary, not an authentication shortcut.
 
 ## Migrations and application updates
 
@@ -200,7 +266,7 @@ Watch web and worker logs through at least one successful dispatcher cycle. Do n
 
 ## Backups and restore
 
-The persistent database is the Compose volume named `uptime-monitor_postgres_data` (the Compose project prefix may differ if explicitly overridden). Check results, monitor configuration, incidents, users, and alert events all live in PostgreSQL. Redis is only the task broker; PostgreSQL is the source of truth.
+The persistent database is the Compose volume named `uptime-monitor_postgres_data` (the Compose project prefix may differ if explicitly overridden). Check results, monitor configuration, incidents, users, TOTP devices/recovery codes, browser subscriptions, and alert events all live in PostgreSQL. Redis is only the task broker; PostgreSQL is the source of truth.
 
 Create a compressed logical backup:
 
@@ -216,7 +282,7 @@ docker compose exec -T postgres pg_restore -U uptime_monitor -d uptime_monitor -
 docker compose up -d
 ```
 
-If the target database does not yet contain the schema, add `--create` and connect to the `postgres` maintenance database as appropriate. Back up `.env` separately in an encrypted secret store; it contains credentials and is intentionally excluded from version control.
+If the target database does not yet contain the schema, add `--create` and connect to the `postgres` maintenance database as appropriate. Back up `.env` separately in an encrypted secret store; it contains credentials, including the VAPID private key, and is intentionally excluded from version control. Also document which Tailscale identity owns the server so access can be recovered deliberately.
 
 ## Data retention
 
@@ -237,7 +303,7 @@ UPTIME_ENV_FILE=.env.example docker compose --env-file .env.example config --qui
 docker compose build
 ```
 
-The suite covers healthy checks, temporary and confirmed failures, continued outages, recovery thresholds, 404/500/502/503/504, timeout/DNS/connection/TLS errors, redirects, private-address rejection, disabled scheduling, persistent execution claims, alert idempotency/failure, authentication, health, and monitor registration.
+The suite covers healthy checks, temporary and confirmed failures, continued outages, recovery thresholds, 404/500/502/503/504, timeout/DNS/connection/TLS errors, redirects, private-address rejection, disabled scheduling, persistent execution claims, alert idempotency/failure/fallback, OTP-gated routes, CSRF-protected push registration, expired push subscriptions, health, and monitor registration.
 
 ## Troubleshooting
 
@@ -245,7 +311,11 @@ The suite covers healthy checks, temporary and confirmed failures, continued out
 - **Check now says it cannot queue:** Redis is unavailable or `REDIS_URL` is wrong.
 - **Checks show INVALID_URL:** inspect the URL and DNS answers. A public hostname resolving to any private/reserved address is blocked unless private targets are enabled.
 - **No email:** inspect failed `NotificationEvent` rows in Django admin and worker logs. Verify `EMAIL_ENABLED`, recipients, TLS/SSL choice, SMTP firewall egress, and provider credentials.
-- **CSRF or DisallowedHost errors:** ensure the public hostname and exact HTTPS origin are in `ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS`, then recreate the web container.
+- **No push prompt:** use the private HTTPS Tailscale URL, check browser support and site permission, and make sure the PWA was not installed from the old public origin.
+- **Test push is queued but never arrives:** inspect worker logs by subscription ID, confirm outbound HTTPS/DNS, then disable and re-enable notifications on that device. Email fallback applies to incident transitions, not the manual test button.
+- **CSRF or DisallowedHost errors:** ensure both the public hostname and exact Tailscale HTTPS hostname/origin are in `ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS`, then recreate the web container.
+- **Private URL does not open:** verify the client is connected to the same tailnet, `tailscale serve status` points to `127.0.0.1:8080`, Nginx listens there, and the tailnet access policy permits the device.
+- **Public dashboard is visible:** stop and fix Nginx immediately. The public `/`, `/admin/`, `/account/`, static, manifest, and service-worker paths must all return 404; only exact `/healthz` and ACME validation are public.
 - **502 from Nginx:** verify `web` is healthy and listening only on `127.0.0.1:8000`; inspect migration and Gunicorn logs.
 - **Repeated rapid checks after downtime:** the scheduler skips missed intervals and advances from the persisted schedule to the next future slot; inspect `next_check_at` in Django admin if behavior differs.
 

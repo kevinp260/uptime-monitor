@@ -5,7 +5,7 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from monitoring.models import Monitor
-from monitoring.tests.factories import create_monitor
+from monitoring.tests.factories import create_monitor, force_otp_login
 
 
 class ViewTests(TestCase):
@@ -43,15 +43,24 @@ class ViewTests(TestCase):
     def test_dashboard_requires_login(self):
         response = self.client.get(reverse("monitoring:dashboard"))
         self.assertEqual(response.status_code, 302)
-        self.assertIn(reverse("login"), response.url)
+        self.assertIn(reverse("two_factor:login"), response.url)
 
     def test_login_page_exposes_pwa_metadata(self):
-        response = self.client.get(reverse("login"))
+        response = self.client.get(reverse("two_factor:login"))
         self.assertContains(response, reverse("pwa_manifest"))
         self.assertContains(response, "/static/pwa.js")
 
-    def test_authenticated_user_can_create_database_backed_monitor(self):
+    def test_password_only_session_cannot_open_dashboard(self):
         self.client.force_login(self.user)
+        response = self.client.get(reverse("monitoring:dashboard"))
+        self.assertRedirects(
+            response,
+            f"{reverse('two_factor:login')}?next={reverse('monitoring:dashboard')}",
+            fetch_redirect_response=False,
+        )
+
+    def test_authenticated_user_can_create_database_backed_monitor(self):
+        force_otp_login(self.client, self.user)
         response = self.client.post(
             reverse("monitoring:monitor_create"),
             {
@@ -74,7 +83,7 @@ class ViewTests(TestCase):
 
     @override_settings(ALLOW_PRIVATE_TARGETS=False)
     def test_private_literal_cannot_be_registered(self):
-        self.client.force_login(self.user)
+        force_otp_login(self.client, self.user)
         response = self.client.post(
             reverse("monitoring:monitor_create"),
             {
@@ -95,7 +104,7 @@ class ViewTests(TestCase):
         self.assertFalse(Monitor.objects.exists())
 
     def test_check_now_enqueues_background_task(self):
-        self.client.force_login(self.user)
+        force_otp_login(self.client, self.user)
         monitor = create_monitor()
         with patch("monitoring.views.check_monitor.delay") as delay:
             response = self.client.post(reverse("monitoring:monitor_check_now", args=[monitor.pk]))
@@ -103,14 +112,14 @@ class ViewTests(TestCase):
         delay.assert_called_once()
 
     def test_toggle_requires_post(self):
-        self.client.force_login(self.user)
+        force_otp_login(self.client, self.user)
         monitor = create_monitor()
         with self.assertLogs("django.request", level="WARNING"):
             response = self.client.get(reverse("monitoring:monitor_toggle", args=[monitor.pk]))
         self.assertEqual(response.status_code, 405)
 
     def test_check_history_is_paginated(self):
-        self.client.force_login(self.user)
+        force_otp_login(self.client, self.user)
         monitor = create_monitor()
         response = self.client.get(reverse("monitoring:check_history", args=[monitor.pk]))
         self.assertEqual(response.status_code, 200)

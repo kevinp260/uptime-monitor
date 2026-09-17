@@ -1,0 +1,8 @@
+{% load i18n %}
+<div class="form-actions">
+  {% if wizard.steps.prev %}
+    <button name="wizard_goto_step" type="submit" value="{{ wizard.steps.prev }}" class="button">{% trans "Back" %}</button>
+  {% endif %}
+  <button type="submit" class="button button-primary">{% trans "Continue" %}</button>
+  {% if cancel_url %}<a href="{{ cancel_url }}" class="button">{% trans "Cancel" %}</a>{% endif %}
+</div>
