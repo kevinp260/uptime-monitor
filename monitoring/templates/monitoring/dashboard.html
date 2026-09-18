@@ -8,7 +8,7 @@
       <h1>{% if down_count %}{{ down_count }} monitor{{ down_count|pluralize }} down{% else %}All monitored services are clear{% endif %}</h1>
       <p class="muted">{{ enabled_count }} enabled · {{ monitors|length }} total</p>
     </div>
-    <a class="button button-primary" href="{% url 'monitoring:monitor_create' %}">+ Add monitor</a>
+    <a class="button button-primary" href="{% url 'monitoring:monitor_create' %}">{% include "monitoring/_icon.html" with name="plus" %} Add monitor</a>
   </header>
 
   {% if monitors %}
@@ -32,7 +32,7 @@
     </div>
   </section>
   {% else %}
-  <section class="card empty-state"><div class="empty-icon">↗</div><h2>No monitors yet</h2><p>Add a public HTTP or HTTPS URL. The worker will check it on the next scheduler cycle.</p><a class="button button-primary" href="{% url 'monitoring:monitor_create' %}">Add your first monitor</a></section>
+  <section class="card empty-state"><div class="empty-icon">{% include "monitoring/_icon.html" with name="activity" %}</div><h2>No monitors yet</h2><p>Add a public HTTP or HTTPS URL. The worker will check it on the next scheduler cycle.</p><a class="button button-primary" href="{% url 'monitoring:monitor_create' %}">{% include "monitoring/_icon.html" with name="plus" %} Add your first monitor</a></section>
   {% endif %}
 </main>
 {% endblock %}
