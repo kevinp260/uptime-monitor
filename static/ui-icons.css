@@ -109,6 +109,20 @@ select.field-control,
   background-size: 16px 16px;
 }
 
+/* Keep native date controls separate from the custom select treatment. */
+input.field-control[type="date"] {
+  padding-right: 10px;
+  background-image: none;
+  background-repeat: no-repeat;
+  background-position: initial;
+  background-size: auto;
+}
+
+input.field-control[type="date"]::-webkit-calendar-picker-indicator {
+  margin: 0;
+  padding: 0;
+}
+
 .advanced summary {
   display: flex;
   align-items: center;
