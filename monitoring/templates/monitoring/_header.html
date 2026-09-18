@@ -1,0 +1,32 @@
+{% load static %}
+<header class="topbar">
+  <a class="brand" href="{% url 'monitoring:dashboard' %}" aria-label="Uptime Monitor">
+    <img class="brand-app-icon" src="{% static 'icons/uptime-192.png' %}" width="30" height="30" alt="">
+    <span>Uptime Monitor</span>
+  </a>
+  <nav class="topbar-nav" aria-label="Main navigation">
+    <a class="topbar-nav-link" href="{% url 'monitoring:dashboard' %}" aria-label="Monitors" title="Monitors" {% if request.resolver_match.url_name == 'dashboard' %}aria-current="page"{% endif %}>
+      {% include "monitoring/_icon.html" with name="monitor-up" extra_class="nav-icon" %}
+      <span class="nav-label">Monitors</span>
+    </a>
+    <a class="topbar-nav-link" href="{% url 'monitoring:incident_history' %}" aria-label="Incidents" title="Incidents" {% if request.resolver_match.url_name == 'incident_history' %}aria-current="page"{% endif %}>
+      {% include "monitoring/_icon.html" with name="triangle-alert" extra_class="nav-icon" %}
+      <span class="nav-label">Incidents</span>
+    </a>
+    <a class="topbar-nav-link" href="{% url 'monitoring:notification_settings' %}" aria-label="Notifications" title="Notifications" {% if request.resolver_match.url_name == 'notification_settings' %}aria-current="page"{% endif %}>
+      {% include "monitoring/_icon.html" with name="bell" extra_class="nav-icon" %}
+      <span class="nav-label">Notifications</span>
+    </a>
+    <a class="topbar-nav-link" href="{% url 'two_factor:profile' %}" aria-label="Security" title="Security" {% if request.resolver_match.url_name == 'profile' %}aria-current="page"{% endif %}>
+      {% include "monitoring/_icon.html" with name="shield-check" extra_class="nav-icon" %}
+      <span class="nav-label">Security</span>
+    </a>
+    <form class="topbar-nav-form" method="post" action="{% url 'logout' %}">
+      {% csrf_token %}
+      <button class="link-button topbar-nav-link" type="submit" aria-label="Sign out" title="Sign out">
+        {% include "monitoring/_icon.html" with name="log-out" extra_class="nav-icon" %}
+        <span class="nav-label">Sign out</span>
+      </button>
+    </form>
+  </nav>
+</header>

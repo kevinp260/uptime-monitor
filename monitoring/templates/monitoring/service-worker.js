@@ -1,10 +1,12 @@
 {% load static %}
 "use strict";
 
-const CACHE_NAME = "uptime-monitor-shell-v2";
+const CACHE_NAME = "uptime-monitor-shell-v3";
 const STATIC_ASSETS = [
   "{% static 'monitoring.css' %}",
+  "{% static 'ui-icons.css' %}",
   "{% static 'pwa.js' %}",
+  "{% static 'icons/lucide/chevron-down.svg' %}",
   "{% static 'icons/uptime-32.png' %}",
   "{% static 'icons/uptime-180.png' %}",
   "{% static 'icons/uptime-192.png' %}",

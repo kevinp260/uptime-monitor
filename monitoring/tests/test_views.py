@@ -33,6 +33,8 @@ class ViewTests(TestCase):
         self.assertTrue(response.headers["Content-Type"].startswith("application/javascript"))
         self.assertEqual(response.headers["Service-Worker-Allowed"], "/")
         self.assertContains(response, "Authenticated monitor and incident pages are deliberately never cached")
+        self.assertContains(response, "/static/ui-icons.css")
+        self.assertContains(response, "/static/icons/lucide/chevron-down.svg")
         self.assertNotContains(response, 'caches.put(request')
 
     def test_offline_page_is_public_and_generic(self):
@@ -58,6 +60,27 @@ class ViewTests(TestCase):
             f"{reverse('two_factor:login')}?next={reverse('monitoring:dashboard')}",
             fetch_redirect_response=False,
         )
+
+    def test_authenticated_header_exposes_all_destinations_with_icons(self):
+        force_otp_login(self.client, self.user)
+
+        response = self.client.get(reverse("monitoring:dashboard"))
+
+        self.assertContains(response, reverse("monitoring:incident_history"))
+        self.assertContains(response, reverse("monitoring:notification_settings"))
+        self.assertContains(response, reverse("two_factor:profile"))
+        self.assertContains(response, 'aria-label="Incidents"')
+        self.assertContains(response, 'href="#icon-triangle-alert"')
+        self.assertContains(response, "/static/ui-icons.css")
+
+    def test_security_page_uses_the_same_complete_header(self):
+        force_otp_login(self.client, self.user)
+
+        response = self.client.get(reverse("two_factor:profile"))
+
+        self.assertContains(response, reverse("monitoring:incident_history"))
+        self.assertContains(response, 'aria-label="Monitors"')
+        self.assertContains(response, 'aria-label="Sign out"')
 
     def test_authenticated_user_can_create_database_backed_monitor(self):
         force_otp_login(self.client, self.user)

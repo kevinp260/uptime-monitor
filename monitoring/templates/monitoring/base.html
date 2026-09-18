@@ -15,20 +15,13 @@
   <link rel="icon" type="image/png" sizes="32x32" href="{% static 'icons/uptime-32.png' %}">
   <link rel="apple-touch-icon" sizes="180x180" href="{% static 'icons/uptime-180.png' %}">
   <link rel="stylesheet" href="{% static 'monitoring.css' %}">
+  <link rel="stylesheet" href="{% static 'ui-icons.css' %}">
   <script src="{% static 'pwa.js' %}" defer></script>
 </head>
 <body>
+  {% include "monitoring/_icons.html" %}
   {% if user.is_authenticated %}
-  <header class="topbar">
-    <a class="brand" href="{% url 'monitoring:dashboard' %}"><img class="brand-app-icon" src="{% static 'icons/uptime-192.png' %}" width="30" height="30" alt=""> Uptime Monitor</a>
-    <nav aria-label="Main navigation">
-      <a class="nav-wide" href="{% url 'monitoring:dashboard' %}">Monitors</a>
-      <a class="nav-wide" href="{% url 'monitoring:incident_history' %}">Incidents</a>
-      <a href="{% url 'monitoring:notification_settings' %}">Notifications</a>
-      <a href="{% url 'two_factor:profile' %}">Security</a>
-      <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="link-button" type="submit">Sign out</button></form>
-    </nav>
-  </header>
+    {% include "monitoring/_header.html" %}
   {% endif %}
   {% if messages %}
   <div class="message-stack" aria-live="polite">
