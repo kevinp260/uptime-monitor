@@ -109,18 +109,42 @@ select.field-control,
   background-size: 16px 16px;
 }
 
-/* Keep native date controls separate from the custom select treatment. */
-input.field-control[type="date"] {
-  padding-right: 10px;
-  background-image: none;
-  background-repeat: no-repeat;
-  background-position: initial;
-  background-size: auto;
+/* Preserve the native picker while masking platform-specific indicators. */
+.date-control {
+  position: relative;
+  display: block;
+  min-width: 0;
 }
 
-input.field-control[type="date"]::-webkit-calendar-picker-indicator {
-  margin: 0;
-  padding: 0;
+.date-control input.field-control[type="date"] {
+  display: block;
+  padding-right: 38px;
+  background-image: none;
+}
+
+.date-control::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  top: 1px;
+  right: 1px;
+  bottom: 1px;
+  width: 34px;
+  border-radius: 0 6px 6px 0;
+  background: #0c1219;
+  pointer-events: none;
+}
+
+.date-control .date-icon {
+  position: absolute;
+  z-index: 2;
+  top: 50%;
+  right: 10px;
+  width: 16px;
+  height: 16px;
+  color: var(--muted);
+  transform: translateY(-50%);
+  pointer-events: none;
 }
 
 .advanced summary {
