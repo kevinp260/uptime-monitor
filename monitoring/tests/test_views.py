@@ -82,6 +82,14 @@ class ViewTests(TestCase):
         self.assertContains(response, 'aria-label="Monitors"')
         self.assertContains(response, 'aria-label="Sign out"')
 
+    def test_incident_date_filters_use_padded_calendar_icons(self):
+        force_otp_login(self.client, self.user)
+
+        response = self.client.get(reverse("monitoring:incident_history"))
+
+        self.assertContains(response, 'class="date-control"', count=2)
+        self.assertContains(response, 'href="#icon-calendar"', count=2)
+
     def test_authenticated_user_can_create_database_backed_monitor(self):
         force_otp_login(self.client, self.user)
         response = self.client.post(
