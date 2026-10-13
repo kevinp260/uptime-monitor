@@ -2,6 +2,8 @@ from django.conf import settings
 from django.core.mail import send_mail
 from django.utils import timezone
 
+from monitoring.models import MonitorWarning
+
 from .base import NotificationProvider
 
 
@@ -75,3 +77,55 @@ class EmailNotificationProvider(NotificationProvider):
             ]
         )
         self._send(f"[RECOVERED] {monitor.name}", body)
+
+    def send_warning_alert(self, warning):
+        monitor = warning.monitor
+        if warning.kind == MonitorWarning.Kind.SSL_EXPIRY:
+            days = max(0, int((warning.certificate_expires_at - timezone.now()).total_seconds() // 86400))
+            subject = f"[SSL EXPIRING] {monitor.name} — {days} day{'s' if days != 1 else ''} left"
+            lines = [
+                f"The TLS certificate for {monitor.name} expires soon.",
+                "",
+                f"URL: {monitor.url}",
+                f"Certificate host: {warning.certificate_host or 'unknown'}",
+                f"Expires: {_format_time(warning.certificate_expires_at)}",
+                "",
+                "Renew it before then: once it lapses, browsers and this monitor will",
+                "reject the connection and the site will be reported DOWN.",
+            ]
+        else:
+            subject = f"[SLOW] {monitor.name} — {warning.observed_ms} ms"
+            lines = [
+                f"{monitor.name} is still up, but responding much more slowly than usual.",
+                "",
+                f"URL: {monitor.url}",
+                f"Recent median response: {warning.observed_ms} ms",
+                f"Alert threshold: {warning.threshold_ms} ms",
+                f"Usual (7-day median): {warning.baseline_ms} ms" if warning.baseline_ms else "Usual: not enough history",
+                f"Detected: {_format_time(warning.opened_at)}",
+            ]
+        lines += ["", f"Warning ID: {warning.pk}"]
+        self._send(subject, "\n".join(lines))
+
+    def send_warning_cleared(self, warning):
+        monitor = warning.monitor
+        if warning.kind == MonitorWarning.Kind.SSL_EXPIRY:
+            subject = f"[SSL RENEWED] {monitor.name}"
+            lines = [
+                f"The TLS certificate for {monitor.name} has been renewed.",
+                "",
+                f"URL: {monitor.url}",
+                f"New expiry: {_format_time(warning.certificate_expires_at)}",
+            ]
+        else:
+            resolved_at = warning.resolved_at or timezone.now()
+            subject = f"[SPEED NORMAL] {monitor.name}"
+            lines = [
+                f"{monitor.name} is responding at its usual speed again.",
+                "",
+                f"URL: {monitor.url}",
+                f"Recent median response: {warning.observed_ms} ms",
+                f"Slow for: {_duration_text(resolved_at - warning.opened_at)}",
+            ]
+        lines += ["", f"Warning ID: {warning.pk}"]
+        self._send(subject, "\n".join(lines))

@@ -34,13 +34,17 @@ class MonitorForm(forms.ModelForm):
             "expected_status_min",
             "expected_status_max",
             "follow_redirects",
+            "slow_alerts_enabled",
+            "slow_threshold_ms",
         ]
         help_texts = {
             "failure_threshold": "Consecutive failed checks required before declaring DOWN.",
             "recovery_threshold": "Consecutive healthy checks required before recovery.",
             "expected_status_min": "Lowest accepted final HTTP status.",
             "expected_status_max": "Highest accepted final HTTP status.",
+            "slow_threshold_ms": "Optional. Blank = automatic, based on this site's usual 7-day speed.",
         }
+        labels = {"slow_threshold_ms": "Slow alert threshold (ms)"}
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -48,6 +52,7 @@ class MonitorForm(forms.ModelForm):
         for field in self.fields.values():
             if not isinstance(field.widget, forms.CheckboxInput):
                 field.widget.attrs.setdefault("class", "field-control")
+        self.fields["slow_threshold_ms"].widget.attrs.update({"placeholder": "Automatic", "step": 50})
 
     def clean_url(self):
         url = self.cleaned_data["url"]

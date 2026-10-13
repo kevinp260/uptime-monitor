@@ -153,6 +153,15 @@ if not DEBUG and not TESTING:
 ALLOW_PRIVATE_TARGETS = env_bool("ALLOW_PRIVATE_TARGETS", False)
 CHECK_RESULT_RETENTION_DAYS = max(1, int(os.getenv("CHECK_RESULT_RETENTION_DAYS", "90")))
 
+# Certificate expiry warnings: one alert when an HTTPS certificate is this close to expiring.
+SSL_EXPIRY_WARNING_DAYS = max(1, int(os.getenv("SSL_EXPIRY_WARNING_DAYS", "14")))
+
+# Slow-response warnings: the median of the last N healthy checks is compared with a
+# threshold of max(FACTOR x 7-day median, 7-day p95, MIN_MS) unless a monitor sets its own.
+SLOW_RESPONSE_WINDOW = max(3, int(os.getenv("SLOW_RESPONSE_WINDOW", "5")))
+SLOW_RESPONSE_FACTOR = max(1.5, float(os.getenv("SLOW_RESPONSE_FACTOR", "3")))
+SLOW_RESPONSE_MIN_MS = max(50, int(os.getenv("SLOW_RESPONSE_MIN_MS", "500")))
+
 EMAIL_ENABLED = env_bool("EMAIL_ENABLED", False)
 EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
 EMAIL_HOST = os.getenv("EMAIL_HOST", "")
