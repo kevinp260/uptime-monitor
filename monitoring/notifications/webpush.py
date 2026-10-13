@@ -7,7 +7,7 @@ from django.urls import reverse
 from django.utils import timezone
 from pywebpush import WebPushException, webpush
 
-from monitoring.models import PushSubscription
+from monitoring.models import MonitorWarning, PushSubscription
 from monitoring.services.url_safety import UnsafeTargetError, validate_target_url
 
 from .base import NotificationProvider
@@ -107,6 +107,42 @@ class WebPushNotificationProvider(NotificationProvider):
             "icon": "/static/icons/uptime-192.png",
             "badge": "/static/icons/uptime-32.png",
         }
+        return self._send_payload(payload)
+
+    def _warning_payload(self, warning, title, body):
+        return {
+            "title": title,
+            "body": body[:220],
+            "tag": f"warning-{warning.pk}",
+            "url": reverse("monitoring:monitor_detail", args=[warning.monitor_id]),
+            "icon": "/static/icons/uptime-192.png",
+            "badge": "/static/icons/uptime-32.png",
+        }
+
+    def send_warning_alert(self, warning):
+        name = warning.monitor.name
+        if warning.kind == MonitorWarning.Kind.SSL_EXPIRY:
+            days = max(0, int((warning.certificate_expires_at - timezone.now()).total_seconds() // 86400))
+            payload = self._warning_payload(
+                warning,
+                f"[SSL EXPIRING] {name}",
+                f"Certificate for {warning.certificate_host or 'this site'} expires in {days} day{'s' if days != 1 else ''}.",
+            )
+        else:
+            usual = f" (usually {warning.baseline_ms} ms)" if warning.baseline_ms else ""
+            payload = self._warning_payload(
+                warning, f"[SLOW] {name}", f"Still up, but responding in {warning.observed_ms} ms{usual}."
+            )
+        return self._send_payload(payload)
+
+    def send_warning_cleared(self, warning):
+        name = warning.monitor.name
+        if warning.kind == MonitorWarning.Kind.SSL_EXPIRY:
+            payload = self._warning_payload(warning, f"[SSL RENEWED] {name}", "The certificate has been renewed.")
+        else:
+            payload = self._warning_payload(
+                warning, f"[SPEED NORMAL] {name}", f"Responding in {warning.observed_ms} ms again."
+            )
         return self._send_payload(payload)
 
     def send_test_alert(self, owner):
