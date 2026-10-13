@@ -12,6 +12,7 @@ from monitoring.models import CheckResult, Incident, NotificationEvent
 from monitoring.notifications.email import EmailNotificationProvider
 from monitoring.notifications.webpush import WebPushDeliveryError, WebPushNotificationProvider
 from monitoring.services.checker import check_http_monitor
+from monitoring.services.health_warnings import evaluate_health_warnings
 from monitoring.services.scheduler import (
     claim_due_monitors,
     claim_monitor_execution,
@@ -48,6 +49,8 @@ def check_monitor(monitor_id, execution_id=None):
         update = record_check_outcome(monitor_id, execution_id, outcome)
         if update.notification_event_id:
             send_notification_event.delay(update.notification_event_id)
+        if not update.duplicate:
+            _evaluate_warnings(monitor_id, outcome)
         level = logging.INFO if outcome.success else logging.WARNING
         logger.log(
             level,
@@ -79,12 +82,24 @@ def check_monitor(monitor_id, execution_id=None):
         release_monitor_execution(monitor_id, monitor.execution_lock_token)
 
 
+def _evaluate_warnings(monitor_id, outcome):
+    """Certificate and slow-response warnings. Failures here never affect UP/DOWN state."""
+    try:
+        event_ids = evaluate_health_warnings(monitor_id, outcome)
+    except Exception:
+        logger.exception("health warning evaluation failed monitor_id=%s", monitor_id)
+        return
+    for event_id in event_ids:
+        send_notification_event.delay(event_id)
+
+
 def _claim_notification_event(event_id):
     now = timezone.now()
     with transaction.atomic():
         event = (
-            NotificationEvent.objects.select_for_update()
-            .select_related("incident__monitor")
+            # Lock only the event row: incident/warning are nullable, so they are outer joins.
+            NotificationEvent.objects.select_for_update(of=("self",))
+            .select_related("incident__monitor", "warning__monitor")
             .filter(pk=event_id)
             .first()
         )
@@ -119,8 +134,12 @@ def send_notification_event(event_id):
             raise RuntimeError(f"Unknown notification provider: {event.provider}")
         if event.event_type == NotificationEvent.EventType.DOWN:
             provider.send_down_alert(event.incident)
-        else:
+        elif event.event_type == NotificationEvent.EventType.RECOVERY:
             provider.send_recovery_alert(event.incident)
+        elif event.event_type == NotificationEvent.EventType.WARNING:
+            provider.send_warning_alert(event.warning)
+        else:
+            provider.send_warning_cleared(event.warning)
     except Exception as exc:
         if event.provider == "webpush":
             return _fall_back_to_email(event, exc)
@@ -149,14 +168,15 @@ def send_notification_event(event_id):
         sent.save(update_fields=["status", "sent_at", "attempted_at", "claimed_until", "error_message"])
         if sent.event_type == NotificationEvent.EventType.DOWN:
             Incident.objects.filter(pk=sent.incident_id, down_alert_sent_at__isnull=True).update(down_alert_sent_at=now)
-        else:
+        elif sent.event_type == NotificationEvent.EventType.RECOVERY:
             Incident.objects.filter(pk=sent.incident_id, recovery_alert_sent_at__isnull=True).update(
                 recovery_alert_sent_at=now
             )
     logger.info(
-        "notification sent event_id=%s incident_id=%s provider=%s event_type=%s",
+        "notification sent event_id=%s incident_id=%s warning_id=%s provider=%s event_type=%s",
         event.pk,
         event.incident_id,
+        event.warning_id,
         event.provider,
         event.event_type,
     )
@@ -176,6 +196,7 @@ def _fall_back_to_email(event, error):
         push_event.save(update_fields=["status", "attempted_at", "claimed_until", "error_message"])
         email_event, _ = NotificationEvent.objects.get_or_create(
             incident_id=push_event.incident_id,
+            warning_id=push_event.warning_id,
             event_type=push_event.event_type,
             provider="email",
         )

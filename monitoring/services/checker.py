@@ -2,7 +2,8 @@ import socket
 import ssl
 import time
 from dataclasses import dataclass
-from urllib.parse import urljoin
+from datetime import UTC, datetime
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
@@ -24,6 +25,8 @@ class CheckOutcome:
     error_type: str = ""
     error_message: str = ""
     final_url: str = ""
+    tls_expires_at: datetime | None = None
+    tls_host: str = ""
 
 
 def _elapsed_ms(started):
@@ -52,10 +55,31 @@ def _failure(started, error_type, message, *, status_code=None, final_url=""):
     )
 
 
+def _certificate_expiry(response):
+    """Return the verified peer certificate's notAfter for an HTTPS response, else None.
+
+    Must be called while the streamed response is still open. Any failure here is
+    informational only and never turns a healthy check into a failed one.
+    """
+    try:
+        stream = response.extensions.get("network_stream")
+        ssl_object = stream.get_extra_info("ssl_object") if stream is not None else None
+        if ssl_object is None:
+            return None
+        not_after = (ssl_object.getpeercert() or {}).get("notAfter")
+        if not not_after:
+            return None
+        return datetime.fromtimestamp(ssl.cert_time_to_seconds(not_after), tz=UTC)
+    except Exception:
+        return None
+
+
 def check_http_monitor(monitor):
     """Fetch response headers only and return a normalized, traceback-free outcome."""
     started = time.monotonic()
     current_url = monitor.url
+    tls_expires_at = None
+    tls_host = ""
     try:
         timeout = httpx.Timeout(float(monitor.timeout_seconds))
         with httpx.Client(timeout=timeout, follow_redirects=False, verify=True) as client:
@@ -66,6 +90,10 @@ def check_http_monitor(monitor):
                     final_url = str(response.url)
                     location = response.headers.get("location")
                     reason = response.reason_phrase or ""
+                    expires = _certificate_expiry(response)
+                    if expires and (tls_expires_at is None or expires < tls_expires_at):
+                        tls_expires_at = expires
+                        tls_host = (urlsplit(final_url).hostname or "")[:253]
 
                 if monitor.follow_redirects and status_code in REDIRECT_STATUSES and location:
                     if redirect_count == MAX_REDIRECTS:
@@ -86,6 +114,8 @@ def check_http_monitor(monitor):
                         status_code=status_code,
                         response_time_ms=elapsed,
                         final_url=final_url,
+                        tls_expires_at=tls_expires_at,
+                        tls_host=tls_host,
                     )
                 detail = f"HTTP {status_code}" + (f" {reason}" if reason else "")
                 return _failure(

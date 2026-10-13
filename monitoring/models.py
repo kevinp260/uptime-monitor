@@ -38,6 +38,13 @@ class Monitor(models.Model):
         default=399, validators=[MinValueValidator(100), MaxValueValidator(599)]
     )
     follow_redirects = models.BooleanField(default=True)
+    slow_alerts_enabled = models.BooleanField(default=True)
+    slow_threshold_ms = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(50), MaxValueValidator(120000)],
+        help_text="Leave blank to derive the threshold from this monitor's own 7-day response times.",
+    )
 
     last_checked_at = models.DateTimeField(null=True, blank=True)
     next_check_at = models.DateTimeField(null=True, blank=True, db_index=True)
@@ -50,6 +57,15 @@ class Monitor(models.Model):
     failure_streak_started_at = models.DateTimeField(null=True, blank=True)
     check_lock_until = models.DateTimeField(null=True, blank=True)
     check_lock_token = models.UUIDField(null=True, blank=True, editable=False)
+
+    # TLS certificate of the soonest-expiring HTTPS hop seen on the latest healthy check.
+    tls_expires_at = models.DateTimeField(null=True, blank=True)
+    tls_host = models.CharField(max_length=253, blank=True)
+
+    # Cached 7-day response-time baseline (successful checks only), refreshed hourly.
+    latency_baseline_ms = models.PositiveIntegerField(null=True, blank=True)
+    latency_baseline_p95_ms = models.PositiveIntegerField(null=True, blank=True)
+    latency_baseline_at = models.DateTimeField(null=True, blank=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -144,10 +160,48 @@ class Incident(models.Model):
         return (self.resolved_at or timezone.now()) - self.started_at
 
 
+class MonitorWarning(models.Model):
+    """A non-outage problem: the site is UP, but something needs attention."""
+
+    class Kind(models.TextChoices):
+        SSL_EXPIRY = "SSL_EXPIRY", "Certificate expiring"
+        SLOW_RESPONSE = "SLOW_RESPONSE", "Slow responses"
+
+    monitor = models.ForeignKey(Monitor, on_delete=models.CASCADE, related_name="health_warnings")
+    kind = models.CharField(max_length=16, choices=Kind.choices)
+    opened_at = models.DateTimeField()
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    detail = models.CharField(max_length=500, blank=True)
+    observed_ms = models.PositiveIntegerField(null=True, blank=True)
+    threshold_ms = models.PositiveIntegerField(null=True, blank=True)
+    baseline_ms = models.PositiveIntegerField(null=True, blank=True)
+    certificate_expires_at = models.DateTimeField(null=True, blank=True)
+    certificate_host = models.CharField(max_length=253, blank=True)
+
+    class Meta:
+        ordering = ["-opened_at", "-pk"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["monitor", "kind"],
+                condition=Q(resolved_at__isnull=True),
+                name="one_open_warning_per_monitor_kind",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.get_kind_display()} — {self.monitor}"
+
+    @property
+    def duration(self):
+        return (self.resolved_at or timezone.now()) - self.opened_at
+
+
 class NotificationEvent(models.Model):
     class EventType(models.TextChoices):
         DOWN = "DOWN", "Down"
         RECOVERY = "RECOVERY", "Recovery"
+        WARNING = "WARNING", "Warning opened"
+        WARNING_CLEARED = "WARNING_CLEARED", "Warning cleared"
 
     class Status(models.TextChoices):
         PENDING = "PENDING", "Pending"
@@ -156,8 +210,13 @@ class NotificationEvent(models.Model):
         FAILED = "FAILED", "Failed"
         FALLBACK = "FALLBACK", "Fell back to another provider"
 
-    incident = models.ForeignKey(Incident, on_delete=models.CASCADE, related_name="notification_events")
-    event_type = models.CharField(max_length=12, choices=EventType.choices)
+    incident = models.ForeignKey(
+        Incident, on_delete=models.CASCADE, related_name="notification_events", null=True, blank=True
+    )
+    warning = models.ForeignKey(
+        MonitorWarning, on_delete=models.CASCADE, related_name="notification_events", null=True, blank=True
+    )
+    event_type = models.CharField(max_length=20, choices=EventType.choices)
     provider = models.CharField(max_length=32, default="email")
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING, db_index=True)
     attempts = models.PositiveIntegerField(default=0)
@@ -172,9 +231,27 @@ class NotificationEvent(models.Model):
         ordering = ["created_at", "pk"]
         constraints = [
             models.UniqueConstraint(
-                fields=["incident", "event_type", "provider"], name="uniq_incident_notify_event"
-            )
+                fields=["incident", "event_type", "provider"],
+                condition=Q(incident__isnull=False),
+                name="uniq_incident_notify_event",
+            ),
+            models.UniqueConstraint(
+                fields=["warning", "event_type", "provider"],
+                condition=Q(warning__isnull=False),
+                name="uniq_warning_notify_event",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(incident__isnull=False, warning__isnull=True)
+                    | Q(incident__isnull=True, warning__isnull=False)
+                ),
+                name="notify_event_has_one_subject",
+            ),
         ]
+
+    @property
+    def monitor(self):
+        return self.incident.monitor if self.incident_id else self.warning.monitor
 
     def mark_retry(self, message):
         now = timezone.now()

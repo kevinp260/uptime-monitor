@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import CheckResult, Incident, Monitor, NotificationEvent, PushSubscription
+from .models import CheckResult, Incident, Monitor, MonitorWarning, NotificationEvent, PushSubscription
 
 
 @admin.register(Monitor)
@@ -23,9 +23,15 @@ class IncidentAdmin(admin.ModelAdmin):
     list_filter = ("resolved_at",)
 
 
+@admin.register(MonitorWarning)
+class MonitorWarningAdmin(admin.ModelAdmin):
+    list_display = ("id", "monitor", "kind", "opened_at", "resolved_at", "observed_ms", "certificate_expires_at")
+    list_filter = ("kind", "resolved_at")
+
+
 @admin.register(NotificationEvent)
 class NotificationEventAdmin(admin.ModelAdmin):
-    list_display = ("incident", "event_type", "provider", "status", "attempts", "sent_at")
+    list_display = ("incident", "warning", "event_type", "provider", "status", "attempts", "sent_at")
     list_filter = ("event_type", "provider", "status")
     readonly_fields = ("created_at", "attempted_at", "sent_at")
 
