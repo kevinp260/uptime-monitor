@@ -17,7 +17,7 @@ class StateUpdate:
     duplicate: bool = False
 
 
-def _notification_provider():
+def notification_provider():
     return "webpush" if settings.WEB_PUSH_ENABLED else "email"
 
 
@@ -93,7 +93,7 @@ def record_check_outcome(monitor_id, execution_id, outcome, *, checked_at=None):
                     event, _ = NotificationEvent.objects.get_or_create(
                         incident=incident,
                         event_type=NotificationEvent.EventType.RECOVERY,
-                        provider=_notification_provider(),
+                        provider=notification_provider(),
                     )
                 else:
                     incident.save(update_fields=["recovery_count"])
@@ -133,7 +133,7 @@ def record_check_outcome(monitor_id, execution_id, outcome, *, checked_at=None):
             event, _ = NotificationEvent.objects.get_or_create(
                 incident=incident,
                 event_type=NotificationEvent.EventType.DOWN,
-                provider=_notification_provider(),
+                provider=notification_provider(),
             )
 
     monitor.save(
