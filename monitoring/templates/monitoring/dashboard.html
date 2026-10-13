@@ -1,30 +1,59 @@
 {% extends "monitoring/base.html" %}
 {% block title %}Monitors · Uptime Monitor{% endblock %}
+{% block body_attrs %} data-autorefresh="60"{% endblock %}
 {% block content %}
 <main class="container">
   <header class="page-header">
     <div>
       <div class="eyebrow">Operations overview</div>
-      <h1>{% if down_count %}{{ down_count }} monitor{{ down_count|pluralize }} down{% else %}All monitored services are clear{% endif %}</h1>
-      <p class="muted">{{ enabled_count }} enabled · {{ monitors|length }} total</p>
+      <h1>{% if down_count %}{{ down_count }} monitor{{ down_count|pluralize }} down{% elif warning_count %}All up · {{ warning_count }} warning{{ warning_count|pluralize }}{% else %}All monitored services are clear{% endif %}</h1>
+      <p class="muted">{{ enabled_count }} enabled · {{ monitors|length }} total · refreshes every minute</p>
     </div>
     <a class="button button-primary" href="{% url 'monitoring:monitor_create' %}">{% include "monitoring/_icon.html" with name="plus" %} Add monitor</a>
   </header>
 
   {% if monitors %}
+  <section class="summary-grid" aria-label="Summary">
+    <div class="summary-tile card{% if down_count %} summary-tile-down{% endif %}">
+      <span class="summary-label">{% include "monitoring/_icon.html" with name="circle-x" %} Down</span>
+      <strong>{{ down_count }}</strong>
+    </div>
+    <div class="summary-tile card{% if warning_count %} summary-tile-warning{% endif %}">
+      <span class="summary-label">{% include "monitoring/_icon.html" with name="triangle-alert" %} Warnings</span>
+      <strong>{{ warning_count }}</strong>
+    </div>
+    <div class="summary-tile card">
+      <span class="summary-label">{% include "monitoring/_icon.html" with name="circle-check" %} Up</span>
+      <strong>{{ up_count }}</strong>
+      {% if unknown_count or paused_count %}<small class="muted">{% if unknown_count %}{{ unknown_count }} pending{% endif %}{% if unknown_count and paused_count %} · {% endif %}{% if paused_count %}{{ paused_count }} paused{% endif %}</small>{% endif %}
+    </div>
+    <div class="summary-tile card">
+      <span class="summary-label">{% include "monitoring/_icon.html" with name="activity" %} 24h uptime <small>(checks)</small></span>
+      <strong>{% if overall_uptime_24h != None %}{{ overall_uptime_24h }}%{% else %}—{% endif %}</strong>
+    </div>
+  </section>
+
   <section class="card table-card">
+    <div class="table-toolbar">
+      <h2>Services</h2>
+      {% include "monitoring/_strip_legend.html" %}
+    </div>
     <div class="table-wrap">
-      <table>
-        <thead><tr><th>Service</th><th>State</th><th>Last check</th><th>Result</th><th>Response</th><th>24h uptime (checks)</th></tr></thead>
+      <table class="monitor-table">
+        <thead><tr><th>Service</th><th>State</th><th>Last 24 hours</th><th>Response</th><th>24h uptime</th><th>Last check</th></tr></thead>
         <tbody>
         {% for monitor in monitors %}
           <tr class="row-{{ monitor.display_state|lower }}">
-            <td><a class="service-name" href="{% url 'monitoring:monitor_detail' monitor.pk %}">{{ monitor.name }}</a><div class="subtext truncate">{{ monitor.url }}</div></td>
-            <td><span class="badge badge-{{ monitor.display_state|lower }}">{{ monitor.display_state }}</span></td>
-            <td>{% if monitor.last_checked_at %}{{ monitor.last_checked_at|date:"M j, H:i:s" }}{% else %}Never{% endif %}</td>
-            <td>{% if monitor.last_status_code %}HTTP {{ monitor.last_status_code }}{% elif monitor.last_error %}<span title="{{ monitor.last_error }}">{{ monitor.last_error|truncatechars:38 }}</span>{% else %}—{% endif %}</td>
-            <td>{% if monitor.last_response_time_ms != None %}{{ monitor.last_response_time_ms }} ms{% else %}—{% endif %}</td>
-            <td>{% if monitor.uptime_24h != None %}{{ monitor.uptime_24h }}%{% else %}No data{% endif %}</td>
+            <td class="cell-service"><a class="service-name" href="{% url 'monitoring:monitor_detail' monitor.pk %}">{{ monitor.name }}</a><div class="subtext truncate">{{ monitor.url }}</div></td>
+            <td class="cell-state">
+              <span class="badge badge-{{ monitor.display_state|lower }}">{{ monitor.display_state }}</span>
+              {% for warning in monitor.open_warnings %}<span class="badge badge-warning" title="{{ warning.detail }}">{% if warning.kind == "SSL_EXPIRY" %}SSL{% else %}SLOW{% endif %}</span>{% endfor %}
+              {% if monitor.enabled and monitor.current_state == "DOWN" and monitor.last_error %}<div class="subtext text-down truncate" title="{{ monitor.last_error }}">{{ monitor.last_error|truncatechars:40 }}</div>{% endif %}
+            </td>
+            <td class="cell-strip" data-label="Last 24 hours">{{ monitor.hourly_strip }}</td>
+            <td class="cell-response" data-label="Response"><div class="response-cell">{{ monitor.sparkline }}<span class="response-value">{% if monitor.last_response_time_ms != None %}{{ monitor.last_response_time_ms }} ms{% else %}—{% endif %}</span></div></td>
+            <td class="cell-uptime" data-label="24h uptime">{% if monitor.uptime_24h != None %}<span class="uptime-value uptime-{{ monitor.uptime_level }}">{{ monitor.uptime_24h }}%</span>{% else %}<span class="muted">No data</span>{% endif %}</td>
+            <td class="cell-last" data-label="Last check">{% if monitor.last_checked_at %}<span title="{{ monitor.last_checked_at|date:'M j, H:i:s' }}">{{ monitor.last_checked_at|timesince }} ago</span>{% else %}Never{% endif %}</td>
           </tr>
         {% endfor %}
         </tbody>

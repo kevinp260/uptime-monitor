@@ -18,7 +18,8 @@ from django.views.decorators.http import require_POST
 from django_otp.decorators import otp_required
 
 from monitoring.forms import MonitorForm
-from monitoring.models import Incident, Monitor, PushSubscription
+from monitoring.models import Incident, Monitor, MonitorWarning, PushSubscription
+from monitoring.services import charts, stats
 from monitoring.tasks import check_monitor, send_test_webpush
 
 
@@ -84,6 +85,25 @@ def pwa_offline(request):
     return render(request, "monitoring/offline.html")
 
 
+def _open_warnings_by_monitor(monitor_ids=None):
+    warnings = MonitorWarning.objects.filter(resolved_at__isnull=True).order_by("kind")
+    if monitor_ids is not None:
+        warnings = warnings.filter(monitor_id__in=monitor_ids)
+    grouped = {}
+    for warning in warnings:
+        grouped.setdefault(warning.monitor_id, []).append(warning)
+    return grouped
+
+
+def _strip_legend():
+    return [
+        ("ok", "Healthy"),
+        ("degraded", "Failed checks"),
+        ("bad", "Outage"),
+        ("none", "No data"),
+    ]
+
+
 @otp_required
 def dashboard(request):
     since = timezone.now() - timedelta(hours=24)
@@ -100,17 +120,35 @@ def dashboard(request):
             ),
         ).order_by("state_order", "name")
     )
+    hourly = stats.hourly_buckets([m.pk for m in monitors])
+    warnings = _open_warnings_by_monitor([m.pk for m in monitors])
     for monitor in monitors:
         monitor.uptime_24h = (
             round((monitor.successes_24h / monitor.checks_24h) * 100, 2) if monitor.checks_24h else None
         )
+        monitor.uptime_level = stats.uptime_level(monitor.successes_24h, monitor.checks_24h)
+        buckets = hourly.get(monitor.pk, [])
+        monitor.hourly_strip = charts.hourly_strip(buckets)
+        monitor.sparkline = charts.sparkline([b.avg_ms for b in buckets])
+        monitor.open_warnings = warnings.get(monitor.pk, [])
+
+    enabled = [m for m in monitors if m.enabled]
+    totals = sum(m.checks_24h for m in enabled)
+    successes = sum(m.successes_24h for m in enabled)
     return render(
         request,
         "monitoring/dashboard.html",
         {
             "monitors": monitors,
-            "down_count": sum(m.enabled and m.current_state == Monitor.State.DOWN for m in monitors),
-            "enabled_count": sum(m.enabled for m in monitors),
+            "down_count": sum(m.current_state == Monitor.State.DOWN for m in enabled),
+            "up_count": sum(m.current_state == Monitor.State.UP for m in enabled),
+            "unknown_count": sum(m.current_state == Monitor.State.UNKNOWN for m in enabled),
+            "warning_count": sum(len(m.open_warnings) for m in enabled),
+            "paused_count": len(monitors) - len(enabled),
+            "enabled_count": len(enabled),
+            "overall_uptime_24h": stats.uptime_percent(successes, totals),
+            "overall_level": stats.uptime_level(successes, totals),
+            "strip_legend": _strip_legend(),
         },
     )
 
@@ -118,13 +156,20 @@ def dashboard(request):
 @otp_required
 def monitor_detail(request, pk):
     monitor = get_object_or_404(Monitor, pk=pk)
+    now = timezone.now()
     recent_checks = monitor.checks.all()[:20]
     recent_incidents = monitor.incidents.all()[:10]
-    since = timezone.now() - timedelta(days=30)
-    aggregate = monitor.checks.filter(checked_at__gte=since).aggregate(
-        total=Count("pk"), successful=Count("pk", filter=Q(success=True))
-    )
-    uptime_30d = round(aggregate["successful"] / aggregate["total"] * 100, 3) if aggregate["total"] else None
+    range_key = request.GET.get("range", stats.DEFAULT_RANGE)
+    if range_key not in stats.RANGES:
+        range_key = stats.DEFAULT_RANGE
+    series = stats.latency_series(monitor, range_key, now=now)
+    threshold = stats.slow_threshold_for(monitor)
+    scale = stats.gauge_scale(monitor)
+    days = stats.daily_uptime(monitor, now=now)
+    periods = stats.uptime_periods(monitor, now=now)
+    tls_days_left = None
+    if monitor.tls_expires_at:
+        tls_days_left = max(0, int((monitor.tls_expires_at - now).total_seconds() // 86400))
     return render(
         request,
         "monitoring/monitor_detail.html",
@@ -132,7 +177,30 @@ def monitor_detail(request, pk):
             "monitor": monitor,
             "recent_checks": recent_checks,
             "recent_incidents": recent_incidents,
-            "uptime_30d": uptime_30d,
+            "uptime_30d": periods[-1]["uptime"],
+            "uptime_periods": periods,
+            "daily_strip": charts.daily_strip(days),
+            "days_with_data": sum(1 for d in days if d.total),
+            "gauge": charts.gauge(scale),
+            "gauge_scale": scale,
+            "series": series,
+            "latency_chart_wide": charts.latency_chart(series, threshold_ms=threshold),
+            "latency_chart_compact": charts.latency_chart(
+                series, threshold_ms=threshold, width=380, height=230, compact=True
+            ),
+            "has_failures": series.failures > 0,
+            "has_outages": bool(series.outages),
+            "show_threshold": threshold is not None,
+            "slow_threshold": threshold,
+            "slow_threshold_is_custom": bool(monitor.slow_threshold_ms),
+            "baseline_min_samples": stats.BASELINE_MIN_SAMPLES,
+            "ranges": [(key, value["label"]) for key, value in stats.RANGES.items()],
+            "range_key": series.range_key,
+            "open_warnings": monitor.health_warnings.filter(resolved_at__isnull=True),
+            "recent_warnings": monitor.health_warnings.all()[:5],
+            "tls_days_left": tls_days_left,
+            "ssl_warning_days": settings.SSL_EXPIRY_WARNING_DAYS,
+            "strip_legend": _strip_legend(),
         },
     )
 
