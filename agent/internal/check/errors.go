@@ -1,11 +1,17 @@
 package check
 
 import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
+	"fmt"
+	"io"
+	"net"
+	"strings"
+	"syscall"
 	"time"
 )
-
-// MILESTONE 4 (with check.go and id.go). Make the tests pass:  go test ./internal/check/
 
 // Error types, identical to CheckResult.ErrorType on the Django side. GIVEN.
 // errors_test.go checks this list against testdata/contract/error_types.json.
@@ -30,25 +36,39 @@ var ErrPrivateTarget = errors.New("Hostname resolves to a private, local, or res
 // Classify turns a request error into an error type and a short, human message.
 // The messages match the built-in Python checker word for word.
 //
-//	errors.Is(err, ErrPrivateTarget)              -> INVALID_URL      ErrPrivateTarget's own text
-//	context.DeadlineExceeded, or a net.Error
-//	  whose Timeout() is true                     -> TIMEOUT          "Request exceeded 10 seconds"
-//	*net.DNSError                                 -> DNS_ERROR        "Host could not be resolved"
-//	certificate / handshake errors: x509.UnknownAuthorityError, x509.HostnameError,
-//	  x509.CertificateInvalidError, *tls.CertificateVerificationError,
-//	  tls.RecordHeaderError, tls.AlertError, or a message containing "tls: "
-//	                                              -> TLS_ERROR        "TLS certificate or handshake validation failed"
-//	syscall.ECONNREFUSED / ECONNRESET, io.EOF, io.ErrUnexpectedEOF, *net.OpError
-//	                                              -> CONNECTION_ERROR "Connection failed"
-//	anything else                                 -> UNKNOWN_ERROR    "HTTP client error: " + err.Error()
-//
-// Order matters: test the rows top to bottom (a timeout is also a *net.OpError).
-// Errors arrive wrapped (*url.Error around *net.OpError around ...), so use
-// errors.Is for sentinel values and errors.As for types, never a plain type switch:
-//
-//	var dnsErr *net.DNSError
-//	if errors.As(err, &dnsErr) { ... }
+//	errors.Is(err, ErrPrivateTarget)             -> INVALID_URL  "Hostname resolves to a private, local, or reserved address"
+//	deadline exceeded / net.Error with Timeout() -> TIMEOUT      "Request exceeded 10 seconds"
+//	*net.DNSError                                -> DNS_ERROR    "Host could not be resolved"
+//	certificate / TLS handshake problems         -> TLS_ERROR    "TLS certificate or handshake validation failed"
+//	refused, reset, closed connections           -> CONNECTION_ERROR "Connection failed"
+//	anything else                                -> UNKNOWN_ERROR "HTTP client error: <err>"
 func Classify(err error, timeout time.Duration) (errorType, message string) {
-	// TODO(milestone 4)
-	return "", ""
+	var (
+		netErr      net.Error
+		dnsErr      *net.DNSError
+		unknownAuth x509.UnknownAuthorityError
+		hostErr     x509.HostnameError
+		invalidCert x509.CertificateInvalidError
+		verifyErr   *tls.CertificateVerificationError
+		recordErr   tls.RecordHeaderError
+		alertErr    tls.AlertError
+		opErr       *net.OpError
+	)
+	switch {
+	case errors.Is(err, ErrPrivateTarget):
+		return InvalidURL, ErrPrivateTarget.Error()
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
+		return Timeout, fmt.Sprintf("Request exceeded %d seconds", int(timeout.Seconds()))
+	case errors.As(err, &dnsErr):
+		return DNSError, "Host could not be resolved"
+	case errors.As(err, &unknownAuth), errors.As(err, &hostErr), errors.As(err, &invalidCert),
+		errors.As(err, &verifyErr), errors.As(err, &recordErr), errors.As(err, &alertErr),
+		strings.Contains(err.Error(), "tls: "):
+		return TLSError, "TLS certificate or handshake validation failed"
+	case errors.Is(err, syscall.ECONNREFUSED), errors.Is(err, syscall.ECONNRESET),
+		errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.As(err, &opErr):
+		return ConnectionError, "Connection failed"
+	default:
+		return UnknownError, "HTTP client error: " + err.Error()
+	}
 }
