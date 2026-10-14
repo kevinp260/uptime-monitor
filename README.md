@@ -197,7 +197,9 @@ The body is only downloaded for monitors that configure a content check, and onl
 
 ## Remote agents (multiple check locations)
 
-The built-in Celery checker runs on the monitoring server. Agents add more locations: each is a small Go program on another machine that fetches the monitor list from this server, checks every monitor on its own schedule, and posts the results back. The Go code is in [`agent/`](agent/README.md), together with its own guide.
+The built-in Celery checker runs on the monitoring server. Agents add more locations: each is a small Go program on another machine that fetches the monitor list from this server, checks every monitor on its own schedule, and posts the results back.
+
+**Deploying one:** add it on the **Agents** page, download the latest "Uptime agent" release from GitHub (built automatically by `.github/workflows/agent.yml`), copy it to a Linux server on your tailnet and run `sudo sh install.sh`. The step-by-step guide, where to place agents and troubleshooting are in [`agent/README.md`](agent/README.md).
 
 - **Majority rule.** Each location applies the monitor's failure and recovery thresholds to its own checks. A monitor goes DOWN when a majority of the locations that reported recently see it DOWN (1 of 1, 2 of 2, 2 of 3, ...), and recovers when that is no longer true. A location that has not reported for about three check intervals stops voting, and a disabled agent never votes. With no agents, behaviour is exactly the single-checker behaviour described above.
 - **What you see.** The dashboard notes "Failing from …" when only some locations see a problem. Each monitor page gets a **Locations** panel (state, last result, response time, 24 h uptime and certificate per location), and check lists get a Location column. DOWN alerts name the locations that confirmed the outage. Charts, uptime percentages and slow-response alerts stay on the built-in checker so response times from different places are never mixed.

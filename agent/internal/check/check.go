@@ -3,10 +3,14 @@ package check
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/url"
+	"strconv"
+	"time"
 
 	"github.com/kevinp260/uptime-monitor/agent/internal/api"
+	"github.com/kevinp260/uptime-monitor/agent/internal/content"
 )
 
 // Options are the server-wide settings from the agent config.
@@ -27,58 +31,134 @@ func OptionsFromConfig(cfg api.Config) Options {
 	}
 }
 
-// redirectStatuses are the codes that mean "go to the Location header". GIVEN.
 var redirectStatuses = map[int]bool{301: true, 302: true, 303: true, 307: true, 308: true}
 
 // Check requests m.URL and returns a Result. It never returns an error: every
 // problem becomes a failed Result with an ErrorType and ErrorMessage.
 //
-// Rules (the same as check_http_monitor in monitoring/services/checker.py):
-//
-//  1. Start a Result with a NewCheckID(), the monitor's ID, CheckedAt = the start
-//     time in UTC, and FinalURL = m.URL.
-//  2. The whole check, redirects and body included, must finish within
-//     m.Timeout(): derive ctx with context.WithTimeout (and defer cancel()).
-//  3. Follow redirects yourself, so you can validate every hop and count them:
-//     copy the client (c := *client) and set
-//     c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-//     Then loop: validateURL, build a GET with http.NewRequestWithContext, set the
-//     User-Agent header to opts.UserAgent, c.Do(req). Set FinalURL to the URL you
-//     are requesting each time.
-//  4. A request error -> Classify(err, m.Timeout()) -> failed Result with no status.
-//  5. Record the time the headers arrived (that is ResponseTimeMS) and, if
-//     resp.TLS != nil, the earliest PeerCertificates[0].NotAfter seen so far and
-//     that hop's hostname.
-//  6. A redirect is a 301/302/303/307/308 with a Location header and
-//     m.FollowRedirects. More than opts.MaxRedirects of them fails with
-//     HTTP_ERROR "Too many redirects (more than 10)" and that status. Resolve
-//     relative locations with resp.Request.URL.Parse(location).
-//  7. The final status must be within [m.ExpectedStatusMin, m.ExpectedStatusMax],
-//     else HTTP_ERROR "HTTP 502 Bad Gateway" (http.StatusText; just "HTTP 599"
-//     when there is no text).
-//  8. Only when content.HasChecks(m) and the status is OK, read at most
-//     opts.ContentMaxBytes+1 bytes (io.LimitReader) so you know whether the body was
-//     longer (truncated), keep the first ContentMaxBytes and run content.Evaluate.
-//     A failure is CONTENT_ERROR with Evaluate's message, keeping the status code.
-//     Without content checks never read the body: just close it.
-//  9. Success: Success = true, StatusCode, ResponseTimeMS, and the TLS fields.
-//     Failures never carry TLS fields.
-//
-// Every failure has ResponseTimeMS (time until the failure); StatusCode is set only
-// when a response arrived. api.IntPtr helps with the *int fields.
+// Rules (the same as monitoring/services/checker.py):
+//   - The whole check, including redirects and reading the body, must finish
+//     within m.TimeoutSeconds.
+//   - Redirects are followed by hand, at most opts.MaxRedirects of them, and only
+//     when m.FollowRedirects is true. Copy client and set CheckRedirect to return
+//     http.ErrUseLastResponse so the client itself never follows them.
+//   - Success means the final status is within [ExpectedStatusMin, ExpectedStatusMax]
+//     and, if the monitor has content checks, content.Evaluate passes on at most
+//     opts.ContentMaxBytes of the body. Without content checks, never read the body.
+//   - ResponseTimeMS is the time until the final response's headers arrived.
+//   - TLSExpiresAt is the soonest certificate expiry seen on any HTTPS hop, and
+//     TLSHost that hop's hostname. Both are reported on success only.
 func Check(ctx context.Context, client *http.Client, m api.Monitor, opts Options) api.Result {
-	// TODO(milestone 4)
-	return api.Result{}
+	start := time.Now()
+	result := api.Result{CheckID: NewCheckID(), MonitorID: m.ID, CheckedAt: start.UTC(), FinalURL: m.URL}
+	fail := func(errorType, message string, statusCode *int) api.Result {
+		elapsed := int(time.Since(start).Milliseconds())
+		result.ErrorType, result.ErrorMessage = errorType, message
+		result.StatusCode, result.ResponseTimeMS = statusCode, &elapsed
+		return result
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, m.Timeout())
+	defer cancel()
+	c := *client
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+	var tlsExpires *time.Time
+	tlsHost := ""
+	current := m.URL
+	for hop := 0; ; hop++ {
+		target, message := validateURL(current)
+		if message != "" {
+			result.FinalURL = current
+			return fail(InvalidURL, message, nil)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
+		if err != nil {
+			return fail(InvalidURL, "Invalid URL: "+err.Error(), nil)
+		}
+		req.Header.Set("User-Agent", opts.UserAgent)
+		result.FinalURL = target.String()
+
+		resp, err := c.Do(req)
+		if err != nil {
+			errorType, message := Classify(err, m.Timeout())
+			return fail(errorType, message, nil)
+		}
+		headersAt := time.Since(start)
+		status := resp.StatusCode
+		if resp.TLS != nil && len(resp.TLS.PeerCertificates) > 0 {
+			notAfter := resp.TLS.PeerCertificates[0].NotAfter.UTC()
+			if tlsExpires == nil || notAfter.Before(*tlsExpires) {
+				tlsExpires, tlsHost = &notAfter, target.Hostname()
+			}
+		}
+		location := resp.Header.Get("Location")
+		isRedirect := m.FollowRedirects && redirectStatuses[status] && location != ""
+		statusOK := status >= m.ExpectedStatusMin && status <= m.ExpectedStatusMax
+
+		var verdict *content.Outcome
+		if content.HasChecks(m) && statusOK && !isRedirect {
+			body, readErr := io.ReadAll(io.LimitReader(resp.Body, int64(opts.ContentMaxBytes)+1))
+			if readErr != nil {
+				resp.Body.Close()
+				errorType, message := Classify(readErr, m.Timeout())
+				return fail(errorType, message, &status)
+			}
+			truncated := len(body) > opts.ContentMaxBytes
+			if truncated {
+				body = body[:opts.ContentMaxBytes]
+			}
+			outcome := content.Evaluate(m, body, truncated, opts.ContentMaxBytes)
+			verdict = &outcome
+		}
+		resp.Body.Close()
+
+		if isRedirect {
+			if hop >= opts.MaxRedirects {
+				return fail(HTTPError, "Too many redirects (more than "+strconv.Itoa(opts.MaxRedirects)+")", &status)
+			}
+			next, err := resp.Request.URL.Parse(location)
+			if err != nil {
+				return fail(InvalidURL, "Invalid URL: "+err.Error(), &status)
+			}
+			current = next.String()
+			continue
+		}
+
+		elapsed := int(headersAt.Milliseconds())
+		result.StatusCode, result.ResponseTimeMS = &status, &elapsed
+		switch {
+		case !statusOK:
+			detail := "HTTP " + strconv.Itoa(status)
+			if text := http.StatusText(status); text != "" {
+				detail += " " + text
+			}
+			result.ErrorType, result.ErrorMessage = HTTPError, detail
+		case verdict != nil && !verdict.OK:
+			result.ErrorType, result.ErrorMessage = ContentError, verdict.Message
+		default:
+			result.Success = true
+			result.TLSExpiresAt, result.TLSHost = tlsExpires, tlsHost
+		}
+		return result
+	}
 }
 
-// validateURL applies the same URL rules as the server and returns the parsed URL,
-// or a message when it is not allowed (check in this order):
-//
-//	url.Parse fails            -> "Malformed URL"
-//	scheme not http or https   -> "Only HTTP and HTTPS URLs are allowed"
-//	no hostname (u.Hostname()) -> "URL must include a hostname"
-//	u.User != nil              -> "Credentials in monitor URLs are not allowed"
+// validateURL applies the same URL rules as the server: http(s) only, a hostname,
+// and no user:password@ part. It returns a message when the URL is not allowed.
 func validateURL(raw string) (*url.URL, string) {
-	// TODO(milestone 4)
-	return nil, "validateURL is not implemented yet"
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, "Malformed URL"
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return nil, "Only HTTP and HTTPS URLs are allowed"
+	}
+	if u.Hostname() == "" {
+		return nil, "URL must include a hostname"
+	}
+	if u.User != nil {
+		return nil, "Credentials in monitor URLs are not allowed"
+	}
+	return u, ""
 }

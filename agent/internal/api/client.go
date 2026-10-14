@@ -1,10 +1,9 @@
 package api
 
-// MILESTONE 3. Make the tests pass:  go test ./internal/api/
-// (contract_test.go already passes: it only checks the types in types.go.)
-
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,11 +16,9 @@ const SchemaVersion = 1
 
 // ErrUnauthorized means the server rejected the token (HTTP 401). Retrying will not
 // help: the token is wrong, was replaced, or the agent was disabled.
-// Callers test for it with errors.Is(err, api.ErrUnauthorized).
 var ErrUnauthorized = errors.New("server rejected the agent token (HTTP 401): check UPTIME_AGENT_TOKEN or issue a new one on the Agents page")
 
 // StatusError is any other unexpected HTTP status from the server.
-// Callers inspect it with errors.As(err, &statusErr).
 type StatusError struct {
 	StatusCode int
 	Body       string // the start of the response body, for logs
@@ -39,13 +36,11 @@ type Client struct {
 	http      *http.Client
 }
 
-// NewClient returns a client for the server at baseURL. GIVEN.
+// NewClient returns a client for the server at baseURL (no trailing slash).
 func NewClient(baseURL, token, userAgent string, httpClient *http.Client) *Client {
 	return &Client{baseURL: strings.TrimRight(baseURL, "/"), token: token, userAgent: userAgent, http: httpClient}
 }
 
-// newRequest builds a request to path (e.g. "/api/agent/v1/config") with the headers
-// every API call needs. GIVEN.
 func (c *Client) newRequest(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
 	if err != nil {
@@ -57,40 +52,76 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body io.Re
 	return req, nil
 }
 
-// FetchConfig downloads the agent configuration: GET /api/agent/v1/config.
+// FetchConfig downloads the agent configuration.
 //
-// Pass the ETag from the previous successful call (or "" the first time) in an
-// If-None-Match header. Then:
-//
-//	304 Not Modified -> notModified = true, newETag = the etag you sent, cfg empty
-//	200 OK           -> decode the JSON body into cfg (json.NewDecoder(resp.Body).Decode),
-//	                    newETag = the response's ETag header;
-//	                    a SchemaVersion other than 1 is an error ("update the agent")
-//	anything else    -> statusError(resp)
-//
-// Always close the body: `defer resp.Body.Close()` right after a successful Do.
+// Pass the ETag from the previous successful call (or "" the first time). If nothing
+// changed, the server answers 304 Not Modified: notModified is true and cfg is empty.
 func (c *Client) FetchConfig(ctx context.Context, etag string) (cfg Config, newETag string, notModified bool, err error) {
-	// TODO(milestone 3)
-	return Config{}, "", false, errors.New("FetchConfig is not implemented yet")
+	req, err := c.newRequest(ctx, http.MethodGet, "/api/agent/v1/config", nil)
+	if err != nil {
+		return Config{}, "", false, err
+	}
+	if etag != "" {
+		req.Header.Set("If-None-Match", etag)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return Config{}, "", false, err
+	}
+	defer resp.Body.Close()
+
+	switch resp.StatusCode {
+	case http.StatusNotModified:
+		return Config{}, etag, true, nil
+	case http.StatusOK:
+		if err := json.NewDecoder(resp.Body).Decode(&cfg); err != nil {
+			return Config{}, "", false, fmt.Errorf("decoding config: %w", err)
+		}
+		if cfg.SchemaVersion != SchemaVersion {
+			return Config{}, "", false, fmt.Errorf("unsupported schema_version %d (this agent understands %d): update the agent", cfg.SchemaVersion, SchemaVersion)
+		}
+		return cfg, resp.Header.Get("ETag"), false, nil
+	default:
+		return Config{}, "", false, statusError(resp)
+	}
 }
 
-// SubmitResults sends a batch of results: POST /api/agent/v1/results with a JSON
-// body {"results": [...]} (json.Marshal a ResultsRequest, wrap it in bytes.NewReader,
-// set Content-Type: application/json).
+// SubmitResults sends a batch of results. An empty batch sends nothing.
 //
-// An empty batch sends nothing and returns a zero ResultsResponse.
-// 200 OK -> decode the ResultsResponse. Anything else -> statusError(resp).
 // A nil error means the server processed the batch; individual results may still be
-// listed in Rejected (they are invalid and must not be retried).
+// listed in ResultsResponse.Rejected (they are invalid and should not be retried).
 func (c *Client) SubmitResults(ctx context.Context, results []Result) (ResultsResponse, error) {
-	// TODO(milestone 3)
-	return ResultsResponse{}, errors.New("SubmitResults is not implemented yet")
+	if len(results) == 0 {
+		return ResultsResponse{}, nil
+	}
+	body, err := json.Marshal(ResultsRequest{Results: results})
+	if err != nil {
+		return ResultsResponse{}, err
+	}
+	req, err := c.newRequest(ctx, http.MethodPost, "/api/agent/v1/results", bytes.NewReader(body))
+	if err != nil {
+		return ResultsResponse{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return ResultsResponse{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ResultsResponse{}, statusError(resp)
+	}
+	var out ResultsResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return ResultsResponse{}, fmt.Errorf("decoding results response: %w", err)
+	}
+	return out, nil
 }
 
-// statusError turns a non-OK response into an error: ErrUnauthorized for 401,
-// otherwise a *StatusError with the code and the first ~300 bytes of the body
-// (io.LimitReader + io.ReadAll), trimmed of surrounding whitespace.
 func statusError(resp *http.Response) error {
-	// TODO(milestone 3)
-	return errors.New("statusError is not implemented yet")
+	if resp.StatusCode == http.StatusUnauthorized {
+		return ErrUnauthorized
+	}
+	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
+	return &StatusError{StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(snippet))}
 }

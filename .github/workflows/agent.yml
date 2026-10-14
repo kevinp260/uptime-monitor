@@ -1,0 +1,95 @@
+# Tests the Go agent on every pull request that touches it. On main, also builds
+# Linux binaries and publishes them as a GitHub release (tag agent-vX.Y.Z) whenever
+# the version in agent/internal/version/version.go is new.
+name: Agent
+
+on:
+  pull_request:
+    paths: ["agent/**", ".github/workflows/agent.yml"]
+  push:
+    branches: [main]
+    paths: ["agent/**", ".github/workflows/agent.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agent/go.mod
+          cache: false # standard library only, nothing to cache
+      - name: Check formatting
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then echo "Run gofmt -w on: $unformatted"; exit 1; fi
+      - run: go vet ./...
+      - run: go test -race ./...
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agent/go.mod
+          cache: false
+      - name: Build Linux binaries
+        working-directory: agent
+        run: |
+          mkdir -p ../dist
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags="-s -w" \
+              -o ../dist/uptime-agent-linux-$arch ./cmd/uptime-agent
+          done
+          cp deploy/install.sh deploy/uptime-agent.service ../dist/
+          cd ../dist && sha256sum uptime-agent-linux-* install.sh uptime-agent.service > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uptime-agent
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: uptime-agent
+          path: dist
+      - name: Publish a release if this version is new
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^const Version = "\(.*\)"$/\1/p' agent/internal/version/version.go)
+          [ -n "$version" ] || { echo "Could not read the version"; exit 1; }
+          tag="agent-v$version"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag is already released; bump Version in agent/internal/version/version.go to publish a new one."
+            exit 0
+          fi
+          cat > notes.md <<NOTES
+          Uptime Monitor agent $version.
+
+          **Install or upgrade** on a Linux server that is on your tailnet:
+          1. Download \`install.sh\`, \`uptime-agent.service\`, \`SHA256SUMS\` and the binary for the server
+             (\`uptime-agent-linux-amd64\` for most servers, \`-arm64\` for ARM/Raspberry Pi) into one folder.
+          2. Run \`sudo sh install.sh\` in that folder and paste the two lines from the Agents page.
+
+          Full guide: agent/README.md in the repository.
+          NOTES
+          gh release create "$tag" dist/* --target "$GITHUB_SHA" --title "Uptime agent $version" --notes-file notes.md

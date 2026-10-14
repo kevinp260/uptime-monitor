@@ -17,7 +17,7 @@
     <p>Copy it now: it is shown <strong>only once</strong> and only a hash is stored. If you lose it, issue a new one.</p>
     <pre class="token-block"><code>UPTIME_SERVER_URL={{ server_url }}
 UPTIME_AGENT_TOKEN={{ new_token }}</code></pre>
-    <p class="muted">Put these two lines in the agent's environment file. The agent's host must be on your tailnet to reach this private address. See <code>agent/README.md</code>.</p>
+    <p class="muted">On the agent's server, run <code>sudo sh install.sh</code> from the latest “Uptime agent” release on GitHub and paste these two lines when it asks. The server must be on your tailnet to reach this private address. Full guide: <code>agent/README.md</code>.</p>
   </section>
   {% endif %}
 

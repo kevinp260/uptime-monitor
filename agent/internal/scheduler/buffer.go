@@ -11,41 +11,46 @@ type Buffer struct {
 	dropped int
 }
 
-// NewBuffer returns a buffer that keeps at most max results. GIVEN.
+// NewBuffer returns a buffer that keeps at most max results.
 func NewBuffer(max int) *Buffer {
 	return &Buffer{max: max}
 }
 
-// Add appends results, then drops the oldest ones beyond the maximum (counting them
-// in dropped). Tip: write a small trim() helper; PutBack needs it too.
+// Add appends results, dropping the oldest ones beyond the maximum.
 func (b *Buffer) Add(results ...api.Result) {
-	// TODO(milestone 5)
+	b.items = append(b.items, results...)
+	b.trim()
 }
 
 // Take removes and returns up to n of the oldest results.
-//
-// Return a copy (make + copy), not a sub-slice of b.items: a sub-slice shares the
-// same backing array, so later appends to the buffer could change a batch that is
-// still being sent. TestTakeReturnsACopy checks this.
 func (b *Buffer) Take(n int) []api.Result {
-	// TODO(milestone 5)
-	return nil
+	if n > len(b.items) {
+		n = len(b.items)
+	}
+	batch := make([]api.Result, n)
+	copy(batch, b.items[:n])
+	b.items = b.items[n:]
+	return batch
 }
 
-// PutBack returns a batch that could not be sent to the FRONT of the buffer, so it is
-// retried first. If that overflows the buffer, the oldest results are dropped.
+// PutBack returns a batch that could not be sent to the front of the buffer, so it
+// is retried first. If that overflows the buffer, the oldest results are dropped.
 func (b *Buffer) PutBack(batch []api.Result) {
-	// TODO(milestone 5)
+	items := make([]api.Result, 0, len(batch)+len(b.items))
+	items = append(items, batch...)
+	b.items = append(items, b.items...)
+	b.trim()
 }
 
 // Len is the number of results waiting.
-func (b *Buffer) Len() int {
-	// TODO(milestone 5)
-	return 0
-}
+func (b *Buffer) Len() int { return len(b.items) }
 
 // Dropped is how many results were discarded because the buffer was full.
-func (b *Buffer) Dropped() int {
-	// TODO(milestone 5)
-	return 0
+func (b *Buffer) Dropped() int { return b.dropped }
+
+func (b *Buffer) trim() {
+	if extra := len(b.items) - b.max; extra > 0 {
+		b.items = b.items[extra:]
+		b.dropped += extra
+	}
 }
