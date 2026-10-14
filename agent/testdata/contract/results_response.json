@@ -1,0 +1,11 @@
+{
+  "accepted": 1,
+  "duplicates": 0,
+  "rejected": [
+    {
+      "index": 1,
+      "check_id": "0b9a8c7d-6e5f-4a3b-8c2d-1e0f9a8b7c6d",
+      "error": "monitor does not exist or is disabled"
+    }
+  ]
+}

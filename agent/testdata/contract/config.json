@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "agent": {"name": "Frankfurt"},
+  "poll_interval_seconds": 60,
+  "submit_interval_seconds": 10,
+  "max_batch_size": 500,
+  "user_agent": "SelfHostedUptimeMonitor/1.0 (agent: Frankfurt)",
+  "allow_private_targets": false,
+  "content_max_bytes": 131072,
+  "max_redirects": 10,
+  "monitors": [
+    {
+      "id": 1,
+      "name": "Expenshare",
+      "url": "https://expenshare.net/",
+      "interval_seconds": 300,
+      "timeout_seconds": 10,
+      "expected_status_min": 200,
+      "expected_status_max": 399,
+      "follow_redirects": true,
+      "keyword_present": "Sign in",
+      "keyword_absent": "",
+      "json_path": "",
+      "json_expected": ""
+    },
+    {
+      "id": 2,
+      "name": "PetPal API",
+      "url": "https://api.petpal.app/health/ready/",
+      "interval_seconds": 60,
+      "timeout_seconds": 5,
+      "expected_status_min": 200,
+      "expected_status_max": 299,
+      "follow_redirects": false,
+      "keyword_present": "",
+      "keyword_absent": "",
+      "json_path": "checks.database",
+      "json_expected": "ok"
+    }
+  ]
+}

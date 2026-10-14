@@ -1,0 +1,41 @@
+# /etc/systemd/system/uptime-agent.service
+#   sudo install -m 0755 uptime-agent /usr/local/bin/uptime-agent
+#   sudo install -m 0600 uptime-agent.env.example /etc/uptime-agent.env   # then edit it
+#   sudo systemctl daemon-reload && sudo systemctl enable --now uptime-agent
+#   journalctl -u uptime-agent -f
+[Unit]
+Description=Uptime Monitor agent (remote check location)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=/etc/uptime-agent.env
+ExecStart=/usr/local/bin/uptime-agent
+Restart=always
+# A rejected token exits immediately; wait before retrying instead of looping fast.
+RestartSec=30
+
+# The agent only needs outbound network access. Everything else is locked down.
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target
