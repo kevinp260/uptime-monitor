@@ -11,6 +11,8 @@ class UnsafeTargetError(ValueError):
 
 def _is_blocked_address(address):
     ip = ipaddress.ip_address(address)
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
     return any(
         (
             ip.is_private,
@@ -19,6 +21,10 @@ def _is_blocked_address(address):
             ip.is_multicast,
             ip.is_reserved,
             ip.is_unspecified,
+            # Anything not publicly routable, e.g. 100.64.0.0/10 (carrier-grade NAT,
+            # Tailscale addresses and some cloud metadata services such as
+            # 100.100.100.200), which is_private does not cover.
+            not ip.is_global,
         )
     )
 

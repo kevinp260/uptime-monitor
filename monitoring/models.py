@@ -73,6 +73,9 @@ class Monitor(models.Model):
     latency_baseline_ms = models.PositiveIntegerField(null=True, blank=True)
     latency_baseline_p95_ms = models.PositiveIntegerField(null=True, blank=True)
     latency_baseline_at = models.DateTimeField(null=True, blank=True)
+    # Set when the URL changes: older checks belong to another target and are ignored
+    # for the speed baseline and slow-response alerts.
+    baseline_reset_at = models.DateTimeField(null=True, blank=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -265,6 +268,12 @@ class Incident(models.Model):
     recovery_alert_sent_at = models.DateTimeField(null=True, blank=True)
     # Comma-separated location names that saw the outage when it was confirmed.
     detected_from = models.CharField(max_length=500, blank=True)
+    last_response_time_ms = models.PositiveIntegerField(null=True, blank=True)
+    # The check that ended the outage, which may come from a different location than
+    # the built-in checker's latest result.
+    recovered_from = models.CharField(max_length=100, blank=True)
+    recovery_status_code = models.PositiveSmallIntegerField(null=True, blank=True)
+    recovery_response_time_ms = models.PositiveIntegerField(null=True, blank=True)
 
     class Meta:
         ordering = ["-started_at", "-pk"]
@@ -334,6 +343,7 @@ class NotificationEvent(models.Model):
         SENT = "SENT", "Sent"
         FAILED = "FAILED", "Failed"
         FALLBACK = "FALLBACK", "Fell back to another provider"
+        CANCELLED = "CANCELLED", "Cancelled (no longer relevant)"
 
     incident = models.ForeignKey(
         Incident, on_delete=models.CASCADE, related_name="notification_events", null=True, blank=True

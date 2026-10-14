@@ -76,6 +76,20 @@ class CheckerTests(SimpleTestCase):
         self.assertEqual(outcome.error_type, CheckResult.ErrorType.INVALID_URL)
 
     @override_settings(ALLOW_PRIVATE_TARGETS=False)
+    def test_shared_address_space_is_blocked(self):
+        # 100.64.0.0/10 is not "private" to Python's is_private, but holds carrier-grade
+        # NAT, Tailscale addresses and metadata endpoints such as 100.100.100.200.
+        for url in ("http://100.100.100.200/latest/meta-data/", "http://100.64.0.1/"):
+            monitor = StubMonitor()
+            monitor.url = url
+            outcome = check_http_monitor(monitor)
+            self.assertEqual(outcome.error_type, CheckResult.ErrorType.INVALID_URL, url)
+        shared = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("100.101.102.103", 443))]
+        with patch("monitoring.services.url_safety.socket.getaddrinfo", return_value=shared):
+            outcome = check_http_monitor(StubMonitor())
+        self.assertEqual(outcome.error_type, CheckResult.ErrorType.INVALID_URL)
+
+    @override_settings(ALLOW_PRIVATE_TARGETS=False)
     def test_redirect_to_private_target_is_blocked_before_request(self):
         calls = []
 

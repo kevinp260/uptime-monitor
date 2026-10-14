@@ -47,7 +47,7 @@ def _open_warning(monitor, kind):
 def refresh_baseline_if_stale(monitor, *, now):
     if monitor.latency_baseline_at and now - monitor.latency_baseline_at < BASELINE_REFRESH:
         return
-    baseline = compute_latency_baseline(monitor.pk, now=now)
+    baseline = compute_latency_baseline(monitor.pk, now=now, since=monitor.baseline_reset_at)
     monitor.latency_baseline_ms = baseline.p50_ms
     monitor.latency_baseline_p95_ms = baseline.p95_ms
     monitor.latency_baseline_at = now
@@ -132,8 +132,11 @@ def evaluate_slow(monitor, *, now):
             warning.save(update_fields=["resolved_at"])
         return []
 
+    recent_checks = CheckResult.objects.filter(monitor=monitor, agent__isnull=True)
+    if monitor.baseline_reset_at:
+        recent_checks = recent_checks.filter(checked_at__gte=monitor.baseline_reset_at)
     recent = list(
-        CheckResult.objects.filter(monitor=monitor, agent__isnull=True)
+        recent_checks
         .order_by("-checked_at", "-pk")
         .values_list("success", "response_time_ms")[: settings.SLOW_RESPONSE_WINDOW]
     )
@@ -185,3 +188,50 @@ def evaluate_health_warnings(monitor_id, outcome, *, now=None):
     if monitor is None or not outcome.success:
         return []
     return evaluate_ssl(monitor, outcome, now=now) + evaluate_slow(monitor, now=now)
+
+
+def close_warnings_quietly(monitor, kinds=None, *, now=None):
+    """Resolve open warnings without an all-clear, and cancel opening alerts not yet sent.
+
+    Used when warnings stop being meaningful because of a settings change (slow alerts
+    turned off, monitor disabled, URL changed), as opposed to the problem going away.
+    """
+    now = now or timezone.now()
+    warnings = MonitorWarning.objects.filter(monitor=monitor, resolved_at__isnull=True)
+    if kinds:
+        warnings = warnings.filter(kind__in=kinds)
+    ids = list(warnings.values_list("pk", flat=True))
+    if not ids:
+        return 0
+    MonitorWarning.objects.filter(pk__in=ids).update(resolved_at=now)
+    cancel_unsent_warning_events(ids)
+    logger.info("warnings closed by settings change monitor_id=%s warning_ids=%s", monitor.pk, ids)
+    return len(ids)
+
+
+def cancel_unsent_warning_events(warning_ids):
+    return NotificationEvent.objects.filter(
+        warning_id__in=warning_ids,
+        event_type=NotificationEvent.EventType.WARNING,
+        status__in=[NotificationEvent.Status.PENDING, NotificationEvent.Status.FAILED],
+    ).update(status=NotificationEvent.Status.CANCELLED, claimed_until=None)
+
+
+def apply_settings_change(monitor, *, url_changed, previous_slow_alerts_enabled, now=None):
+    """Bring warnings and the speed baseline in line with a saved monitor."""
+    now = now or timezone.now()
+    if not monitor.enabled:
+        close_warnings_quietly(monitor, now=now)
+    elif previous_slow_alerts_enabled and not monitor.slow_alerts_enabled:
+        close_warnings_quietly(monitor, [MonitorWarning.Kind.SLOW_RESPONSE], now=now)
+    if url_changed:
+        # Another target: its speed and certificate have nothing to do with the old one.
+        close_warnings_quietly(monitor, now=now)
+        Monitor.objects.filter(pk=monitor.pk).update(
+            baseline_reset_at=now,
+            latency_baseline_ms=None,
+            latency_baseline_p95_ms=None,
+            latency_baseline_at=None,
+            tls_expires_at=None,
+            tls_host="",
+        )

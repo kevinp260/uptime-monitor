@@ -263,5 +263,113 @@ class ContentFormTests(TestCase):
     def test_form_explains_the_feature(self):
         response = self.client.get(reverse("monitoring:monitor_edit", args=[self.monitor.pk]))
         self.assertContains(response, "Content checks")
-        self.assertContains(response, "capped at 128 KB")
+        self.assertContains(response, "only its first 128 KB is searched")
         self.assertFalse(Monitor.objects.get(pk=self.monitor.pk).has_content_checks)
+
+
+class Streamed(httpx.SyncByteStream):
+    """A response body delivered in chunks, like a real network response."""
+
+    def __init__(self, body, chunk=8192):
+        self.body, self.chunk = body, chunk
+
+    def __iter__(self):
+        for start in range(0, len(self.body), self.chunk):
+            yield self.body[start : start + self.chunk]
+
+
+@override_settings(CONTENT_CHECK_MAX_BYTES=4096, ALLOW_PRIVATE_TARGETS=True)
+class BodyReadingSafetyTests(SimpleTestCase):
+    """Regression tests from code review: body reading must stay bounded in time and memory."""
+
+    def run_check(self, handler, **checks):
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        with patch("monitoring.services.checker.httpx.Client", return_value=client), patch(
+            "monitoring.services.url_safety.socket.getaddrinfo", return_value=PUBLIC_DNS
+        ):
+            return check_http_monitor(Stub(**checks))
+
+    def test_compressed_body_cannot_exhaust_memory(self):
+        import tracemalloc
+
+        bomb = gzip.compress(b"\0" * (64 * 1024 * 1024), compresslevel=9)  # ~65 KB -> 64 MB
+        tracemalloc.start()
+        outcome = self.run_check(
+            lambda request: httpx.Response(200, stream=Streamed(bomb), headers={"content-encoding": "gzip"}, request=request),
+            keyword_present="needle",
+        )
+        _, peak = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+        self.assertEqual(outcome.error_message, 'Expected text "needle" not found in the first 4 KB')
+        self.assertLess(peak, 8 * 1024 * 1024, f"peak memory {peak / 1e6:.1f} MB")
+
+    def test_deflate_with_and_without_zlib_header(self):
+        import zlib
+
+        raw = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+        raw_body = raw.compress(b"<p>Sign in</p>") + raw.flush()
+        for body in (zlib.compress(b"<p>Sign in</p>"), raw_body):
+            outcome = self.run_check(
+                lambda request, body=body: httpx.Response(
+                    200, stream=Streamed(body, chunk=5), headers={"content-encoding": "deflate"}, request=request
+                ),
+                keyword_present="sign in",
+            )
+            self.assertTrue(outcome.success, outcome)
+
+    def test_unsupported_encoding_is_reported(self):
+        outcome = self.run_check(
+            lambda request: httpx.Response(200, stream=Streamed(b"x"), headers={"content-encoding": "br"}, request=request),
+            keyword_present="x",
+        )
+        self.assertEqual(outcome.error_message, "Response uses an unsupported Content-Encoding (br)")
+
+    def test_only_gzip_and_deflate_are_requested(self):
+        seen = {}
+
+        def handler(request):
+            seen["accept"] = request.headers.get("accept-encoding")
+            return httpx.Response(200, text="ok", request=request)
+
+        self.run_check(handler, keyword_present="ok")
+        self.assertEqual(seen["accept"], "gzip, deflate")
+
+
+class DeadlineTests(SimpleTestCase):
+    """A real local server that drip-feeds its body must not hold a check past its timeout."""
+
+    def test_drip_fed_body_times_out(self):
+        import threading
+        import time
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        class Drip(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                try:
+                    for _ in range(50):  # one byte every 0.2 s for 10 s
+                        self.wfile.write(b"1\r\nx\r\n")
+                        self.wfile.flush()
+                        time.sleep(0.2)
+                    self.wfile.write(b"0\r\n\r\n")
+                except OSError:
+                    pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Drip)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        monitor = Stub(keyword_present="never-there")
+        monitor.url = f"http://127.0.0.1:{server.server_address[1]}/"
+        monitor.timeout_seconds = 1
+        with override_settings(ALLOW_PRIVATE_TARGETS=True):
+            started = time.monotonic()
+            outcome = check_http_monitor(monitor)
+        self.assertEqual((outcome.error_type, outcome.error_message), ("TIMEOUT", "Request exceeded 1 seconds"))
+        self.assertLess(time.monotonic() - started, 2.5)
