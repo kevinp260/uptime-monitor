@@ -87,6 +87,8 @@ class WebPushNotificationProvider(NotificationProvider):
 
     def send_down_alert(self, incident):
         cause = incident.last_error_message or incident.initial_error_message or "Health check failed"
+        if "," in incident.detected_from:
+            cause = f"{cause} (from {incident.detected_from})"
         payload = {
             "title": f"[DOWN] {incident.monitor.name}",
             "body": cause[:220],

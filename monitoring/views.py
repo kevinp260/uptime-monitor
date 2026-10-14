@@ -7,6 +7,7 @@ from django.conf import settings
 from django.contrib import messages
 from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
+from django.db import IntegrityError, transaction
 from django.db.models import Case, Count, IntegerField, Q, When
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -18,8 +19,9 @@ from django.views.decorators.http import require_POST
 from django_otp.decorators import otp_required
 
 from monitoring.forms import MonitorForm
-from monitoring.models import Incident, Monitor, MonitorWarning, PushSubscription
+from monitoring.models import Agent, Incident, LocationStatus, Monitor, MonitorWarning, PushSubscription
 from monitoring.services import charts, stats
+from monitoring.services.state_machine import majority
 from monitoring.tasks import check_monitor, send_test_webpush
 
 
@@ -95,6 +97,19 @@ def _open_warnings_by_monitor(monitor_ids=None):
     return grouped
 
 
+def _partial_failures(monitors):
+    """Locations that currently see a monitor DOWN while the monitor as a whole is not."""
+    by_id = {m.pk: m for m in monitors if m.enabled and m.current_state != Monitor.State.DOWN}
+    result = {}
+    now = timezone.now()
+    statuses = LocationStatus.objects.filter(monitor_id__in=by_id, state=Monitor.State.DOWN).select_related("agent")
+    for status in statuses:
+        monitor = by_id[status.monitor_id]
+        if (status.agent_id is None or status.agent.enabled) and status.is_fresh(now, monitor):
+            result.setdefault(monitor.pk, []).append(status.location_name)
+    return {pk: sorted(names) for pk, names in result.items()}
+
+
 def _strip_legend():
     return [
         ("ok", "Healthy"),
@@ -109,8 +124,11 @@ def dashboard(request):
     since = timezone.now() - timedelta(hours=24)
     monitors = list(
         Monitor.objects.annotate(
-            checks_24h=Count("checks", filter=Q(checks__checked_at__gte=since)),
-            successes_24h=Count("checks", filter=Q(checks__checked_at__gte=since, checks__success=True)),
+            checks_24h=Count("checks", filter=Q(checks__checked_at__gte=since, checks__agent__isnull=True)),
+            successes_24h=Count(
+                "checks",
+                filter=Q(checks__checked_at__gte=since, checks__success=True, checks__agent__isnull=True),
+            ),
             state_order=Case(
                 When(enabled=True, current_state=Monitor.State.DOWN, then=0),
                 When(enabled=True, current_state=Monitor.State.UNKNOWN, then=1),
@@ -122,6 +140,7 @@ def dashboard(request):
     )
     hourly = stats.hourly_buckets([m.pk for m in monitors])
     warnings = _open_warnings_by_monitor([m.pk for m in monitors])
+    failing_from = _partial_failures(monitors)
     for monitor in monitors:
         monitor.uptime_24h = (
             round((monitor.successes_24h / monitor.checks_24h) * 100, 2) if monitor.checks_24h else None
@@ -131,6 +150,7 @@ def dashboard(request):
         monitor.hourly_strip = charts.hourly_strip(buckets)
         monitor.sparkline = charts.sparkline([b.avg_ms for b in buckets])
         monitor.open_warnings = warnings.get(monitor.pk, [])
+        monitor.failing_from = failing_from.get(monitor.pk, [])
 
     enabled = [m for m in monitors if m.enabled]
     totals = sum(m.checks_24h for m in enabled)
@@ -157,7 +177,7 @@ def dashboard(request):
 def monitor_detail(request, pk):
     monitor = get_object_or_404(Monitor, pk=pk)
     now = timezone.now()
-    recent_checks = monitor.checks.all()[:20]
+    recent_checks = monitor.checks.select_related("agent")[:20]
     recent_incidents = monitor.incidents.all()[:10]
     range_key = request.GET.get("range", stats.DEFAULT_RANGE)
     if range_key not in stats.RANGES:
@@ -167,6 +187,9 @@ def monitor_detail(request, pk):
     scale = stats.gauge_scale(monitor)
     days = stats.daily_uptime(monitor, now=now)
     periods = stats.uptime_periods(monitor, now=now)
+    has_agents = Agent.objects.exists()
+    locations = stats.location_rows(monitor, now=now) if has_agents else []
+    voting = sum(1 for row in locations if row.voting)
     tls_days_left = None
     if monitor.tls_expires_at:
         tls_days_left = max(0, int((monitor.tls_expires_at - now).total_seconds() // 86400))
@@ -201,6 +224,11 @@ def monitor_detail(request, pk):
             "tls_days_left": tls_days_left,
             "ssl_warning_days": settings.SSL_EXPIRY_WARNING_DAYS,
             "strip_legend": _strip_legend(),
+            "has_agents": has_agents,
+            "locations": locations,
+            "voting_count": voting,
+            "majority_needed": majority(voting) if voting else 1,
+            "primary_name": settings.PRIMARY_LOCATION_NAME,
         },
     )
 
@@ -280,11 +308,16 @@ def monitor_check_now(request, pk):
 @otp_required
 def check_history(request, pk):
     monitor = get_object_or_404(Monitor, pk=pk)
-    paginator = Paginator(monitor.checks.all(), 50)
+    paginator = Paginator(monitor.checks.select_related("agent"), 50)
     return render(
         request,
         "monitoring/check_history.html",
-        {"monitor": monitor, "page_obj": paginator.get_page(request.GET.get("page"))},
+        {
+            "monitor": monitor,
+            "page_obj": paginator.get_page(request.GET.get("page")),
+            "has_agents": Agent.objects.exists(),
+            "primary_name": settings.PRIMARY_LOCATION_NAME,
+        },
     )
 
 
@@ -413,3 +446,95 @@ def push_notification_test(request):
         return JsonResponse({"error": "This account has no active push subscription."}, status=409)
     send_test_webpush.delay(request.user.pk)
     return JsonResponse({"status": "queued"}, status=202)
+
+
+AGENT_TOKEN_SESSION_KEY = "agent_token_once"
+AGENT_NAME_MAX = Agent._meta.get_field("name").max_length
+
+
+def _flash_token(request, agent, token):
+    # Shown once on the next page load, then discarded; only the hash is stored.
+    request.session[AGENT_TOKEN_SESSION_KEY] = {"agent_id": agent.pk, "token": token}
+
+
+@otp_required
+def agent_list(request):
+    error = ""
+    name = ""
+    if request.method == "POST":
+        name = " ".join(request.POST.get("name", "").split())
+        if not name:
+            error = "Enter a name for the location, e.g. Frankfurt VPS."
+        elif len(name) > AGENT_NAME_MAX:
+            error = f"Use at most {AGENT_NAME_MAX} characters."
+        elif name.casefold() == settings.PRIMARY_LOCATION_NAME.casefold():
+            error = "That name is used for the built-in checker."
+        elif Agent.objects.filter(name__iexact=name).exists():
+            error = "An agent with this name already exists."
+        else:
+            agent = Agent(name=name)
+            token = agent.set_new_token()
+            try:
+                with transaction.atomic():
+                    agent.save()
+            except IntegrityError:
+                error = "An agent with this name already exists."
+            else:
+                _flash_token(request, agent, token)
+                return redirect("monitoring:agent_list")
+
+    new_token = request.session.pop(AGENT_TOKEN_SESSION_KEY, None)
+    new_agent = Agent.objects.filter(pk=new_token["agent_id"]).first() if new_token else None
+    agents = list(Agent.objects.all())
+    return render(
+        request,
+        "monitoring/agents.html",
+        {
+            "agents": agents,
+            "online_count": sum(a.status == "online" for a in agents),
+            "new_agent": new_agent,
+            "new_token": new_token["token"] if new_agent else "",
+            "server_url": request.build_absolute_uri("/").rstrip("/"),
+            "primary_name": settings.PRIMARY_LOCATION_NAME,
+            "form_error": error,
+            "form_name": name,
+            "name_max": AGENT_NAME_MAX,
+        },
+    )
+
+
+@otp_required
+@require_POST
+def agent_toggle(request, pk):
+    agent = get_object_or_404(Agent, pk=pk)
+    agent.enabled = not agent.enabled
+    agent.save(update_fields=["enabled"])
+    state = "enabled" if agent.enabled else "disabled: its token is rejected and it no longer votes"
+    messages.success(request, f"Agent “{agent.name}” {state}.")
+    return redirect("monitoring:agent_list")
+
+
+@otp_required
+@require_POST
+def agent_rotate(request, pk):
+    agent = get_object_or_404(Agent, pk=pk)
+    token = agent.set_new_token()
+    agent.save(update_fields=["token_hash", "token_hint"])
+    _flash_token(request, agent, token)
+    messages.success(request, f"New token issued for “{agent.name}”. The old token stopped working immediately.")
+    return redirect("monitoring:agent_list")
+
+
+@otp_required
+def agent_delete(request, pk):
+    agent = get_object_or_404(Agent, pk=pk)
+    if request.method == "POST":
+        name = agent.name
+        agent.delete()
+        messages.success(request, f"Agent “{name}” and its check history were deleted.")
+        return redirect("monitoring:agent_list")
+    return render(
+        request,
+        "monitoring/agent_confirm_delete.html",
+        {"agent": agent, "check_count": agent.checks.count()},
+    )

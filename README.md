@@ -26,6 +26,7 @@ If the monitored VPS loses power, networking, or its reverse proxy, the monitor 
 - TLS certificate expiry tracking with one warning before expiry and one notice after renewal
 - Slow-response warnings when a site stays much slower than its own usual speed, without marking it DOWN
 - Optional content checks per monitor: text the page must or must not contain, and a JSON field that must equal an expected value
+- Optional remote agents (a small Go program in [`agent/`](agent/README.md)) that check from other locations; a monitor is DOWN only when a majority of locations agree
 - SSRF protection that rejects private, loopback, link-local, multicast, and reserved targets by default
 - Celery Beat scheduling, separate Celery check jobs, Redis broker, and PostgreSQL persistence
 - Ninety-day check-result retention by default; incident history is retained
@@ -194,6 +195,21 @@ A failed content check is recorded as `CONTENT_ERROR` (e.g. `JSON field checks.d
 
 The body is only downloaded for monitors that configure a content check, and only up to `CONTENT_CHECK_MAX_BYTES` (default 131072, i.e. 128 KB), decompressed and decoded with the response's charset. Response times are still measured to the arrival of the response headers, so enabling a content check does not change the charts or slow alerts. A JSON response larger than the cap fails with a clear message rather than being parsed partially.
 
+## Remote agents (multiple check locations)
+
+The built-in Celery checker runs on the monitoring server. Agents add more locations: each is a small Go program on another machine that fetches the monitor list from this server, checks every monitor on its own schedule, and posts the results back. The Go code is in [`agent/`](agent/README.md), together with its own guide.
+
+- **Majority rule.** Each location applies the monitor's failure and recovery thresholds to its own checks. A monitor goes DOWN when a majority of the locations that reported recently see it DOWN (1 of 1, 2 of 2, 2 of 3, ...), and recovers when that is no longer true. A location that has not reported for about three check intervals stops voting, and a disabled agent never votes. With no agents, behaviour is exactly the single-checker behaviour described above.
+- **What you see.** The dashboard notes "Failing from …" when only some locations see a problem. Each monitor page gets a **Locations** panel (state, last result, response time, 24 h uptime and certificate per location), and check lists get a Location column. DOWN alerts name the locations that confirmed the outage. Charts, uptime percentages and slow-response alerts stay on the built-in checker so response times from different places are never mixed.
+- **Managing agents.** Open **Agents** to add one. Its token is shown once; only a SHA-256 hash is stored. Agents can be disabled (token rejected, no vote), given a new token, or deleted along with their check history.
+- **Network.** Agents use `GET /api/agent/v1/config` and `POST /api/agent/v1/results` with a bearer token; these endpoints have no session, cookies or CSRF. Like the dashboard, they are only reachable through Tailscale, so each agent host joins the tailnet and nothing new is exposed publicly. Results are idempotent by `check_id`; results older than an hour, for unknown or disabled monitors, or malformed ones are rejected individually and reported back to the agent.
+
+```env
+# How the built-in checker is labelled, and how often agents re-read the monitor list.
+PRIMARY_LOCATION_NAME=Monitor server
+AGENT_CONFIG_POLL_SECONDS=60
+```
+
 ## Warnings: expiring certificates and slow responses
 
 Warnings are for sites that are **UP but need attention**. They are separate from outages: they never create incidents, never change UP/DOWN state, and an error while evaluating them is logged without affecting the check. Each warning sends one alert when it opens and one notice when it clears, through the same Web Push → email outbox as outages.
@@ -346,7 +362,7 @@ UPTIME_ENV_FILE=.env.example docker compose --env-file .env.example config --qui
 docker compose build
 ```
 
-The suite covers healthy checks, temporary and confirmed failures, continued outages, recovery thresholds, 404/500/502/503/504, timeout/DNS/connection/TLS errors, redirects, private-address rejection, disabled scheduling, persistent execution claims, alert idempotency/failure/fallback, certificate expiry and renewal, slow-response baselines and hysteresis, keyword and JSON content checks, chart aggregation and SVG output, OTP-gated routes, CSRF-protected push registration, expired push subscriptions, health, and monitor registration.
+The suite covers healthy checks, temporary and confirmed failures, continued outages, recovery thresholds, 404/500/502/503/504, timeout/DNS/connection/TLS errors, redirects, private-address rejection, disabled scheduling, persistent execution claims, alert idempotency/failure/fallback, certificate expiry and renewal, slow-response baselines and hysteresis, keyword and JSON content checks, multi-location majority voting, the agent API and its JSON contract (shared with the Go tests), chart aggregation and SVG output, OTP-gated routes, CSRF-protected push registration, expired push subscriptions, health, and monitor registration.
 
 ## Troubleshooting
 
