@@ -162,6 +162,10 @@ SLOW_RESPONSE_WINDOW = max(3, int(os.getenv("SLOW_RESPONSE_WINDOW", "5")))
 SLOW_RESPONSE_FACTOR = max(1.5, float(os.getenv("SLOW_RESPONSE_FACTOR", "3")))
 SLOW_RESPONSE_MIN_MS = max(50, int(os.getenv("SLOW_RESPONSE_MIN_MS", "500")))
 
+# Content checks read at most this many bytes of a response body (only for monitors
+# that configure a keyword or JSON check).
+CONTENT_CHECK_MAX_BYTES = max(1024, min(1048576, int(os.getenv("CONTENT_CHECK_MAX_BYTES", "131072"))))
+
 EMAIL_ENABLED = env_bool("EMAIL_ENABLED", False)
 EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
 EMAIL_HOST = os.getenv("EMAIL_HOST", "")
