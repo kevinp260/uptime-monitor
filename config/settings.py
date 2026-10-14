@@ -162,6 +162,12 @@ SLOW_RESPONSE_WINDOW = max(3, int(os.getenv("SLOW_RESPONSE_WINDOW", "5")))
 SLOW_RESPONSE_FACTOR = max(1.5, float(os.getenv("SLOW_RESPONSE_FACTOR", "3")))
 SLOW_RESPONSE_MIN_MS = max(50, int(os.getenv("SLOW_RESPONSE_MIN_MS", "500")))
 
+# Remote agents (the Go checker). The built-in Celery checker is shown as this location.
+PRIMARY_LOCATION_NAME = os.getenv("PRIMARY_LOCATION_NAME", "Monitor server").strip() or "Monitor server"
+AGENT_CONFIG_POLL_SECONDS = max(15, int(os.getenv("AGENT_CONFIG_POLL_SECONDS", "60")))
+AGENT_MAX_BATCH = 500
+AGENT_MAX_RESULT_AGE_SECONDS = 3600
+
 # Content checks read at most this many bytes of a response body (only for monitors
 # that configure a keyword or JSON check).
 CONTENT_CHECK_MAX_BYTES = max(1024, min(1048576, int(os.getenv("CONTENT_CHECK_MAX_BYTES", "131072"))))

@@ -1,6 +1,15 @@
 from django.contrib import admin
 
-from .models import CheckResult, Incident, Monitor, MonitorWarning, NotificationEvent, PushSubscription
+from .models import (
+    Agent,
+    CheckResult,
+    Incident,
+    LocationStatus,
+    Monitor,
+    MonitorWarning,
+    NotificationEvent,
+    PushSubscription,
+)
 
 
 @admin.register(Monitor)
@@ -10,10 +19,27 @@ class MonitorAdmin(admin.ModelAdmin):
     search_fields = ("name", "url")
 
 
+@admin.register(Agent)
+class AgentAdmin(admin.ModelAdmin):
+    list_display = ("name", "enabled", "last_seen_at", "last_version", "token_hint", "created_at")
+    list_filter = ("enabled",)
+    readonly_fields = ("token_hint", "last_seen_at", "last_version", "created_at")
+    exclude = ("token_hash",)
+
+    def has_add_permission(self, request):
+        return False  # tokens are issued from the Agents page, which shows them once
+
+
+@admin.register(LocationStatus)
+class LocationStatusAdmin(admin.ModelAdmin):
+    list_display = ("monitor", "agent", "state", "consecutive_failures", "last_checked_at", "last_response_time_ms")
+    list_filter = ("state",)
+
+
 @admin.register(CheckResult)
 class CheckResultAdmin(admin.ModelAdmin):
-    list_display = ("monitor", "checked_at", "success", "status_code", "response_time_ms", "error_type")
-    list_filter = ("success", "error_type")
+    list_display = ("monitor", "agent", "checked_at", "success", "status_code", "response_time_ms", "error_type")
+    list_filter = ("success", "error_type", "agent")
     readonly_fields = ("execution_id",)
 
 

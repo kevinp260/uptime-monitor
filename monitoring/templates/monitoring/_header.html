@@ -13,6 +13,10 @@
       {% include "monitoring/_icon.html" with name="triangle-alert" extra_class="nav-icon" %}
       <span class="nav-label">Incidents</span>
     </a>
+    <a class="topbar-nav-link" href="{% url 'monitoring:agent_list' %}" aria-label="Agents" title="Agents" {% if request.resolver_match.url_name == 'agent_list' %}aria-current="page"{% endif %}>
+      {% include "monitoring/_icon.html" with name="globe" extra_class="nav-icon" %}
+      <span class="nav-label">Agents</span>
+    </a>
     <a class="topbar-nav-link" href="{% url 'monitoring:notification_settings' %}" aria-label="Notifications" title="Notifications" {% if request.resolver_match.url_name == 'notification_settings' %}aria-current="page"{% endif %}>
       {% include "monitoring/_icon.html" with name="bell" extra_class="nav-icon" %}
       <span class="nav-label">Notifications</span>
