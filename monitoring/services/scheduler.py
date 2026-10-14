@@ -47,7 +47,9 @@ def claim_monitor_execution(monitor_id, *, now=None):
     monitor = Monitor.objects.filter(pk=monitor_id, enabled=True).only("timeout_seconds").first()
     if not monitor:
         return None
-    lock_until = now + timedelta(seconds=monitor.timeout_seconds + 30)
+    # A check normally ends within its timeout; a server that stalls mid-read can add
+    # at most one more timeout before the deadline is noticed. Lease for both, plus margin.
+    lock_until = now + timedelta(seconds=2 * monitor.timeout_seconds + 30)
     lock_token = uuid.uuid4()
     claimed = (
         Monitor.objects.filter(pk=monitor_id, enabled=True)

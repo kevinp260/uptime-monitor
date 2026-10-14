@@ -1,27 +1,21 @@
 // Package content implements the optional keyword and JSON checks on a response body.
 //
-// MILESTONE 2. Make the tests pass:  go test ./internal/content/
-//
 // It mirrors monitoring/services/content_checks.py on the Django side, including the
 // exact failure messages, so a failure reads the same whichever location reports it.
-// Reading that Python file next to this one is a good way to see how Go differs.
-// Everything here is a pure function (no network, no clock).
-//
-// Decoded JSON in Go is made of: map[string]any (objects), []any (arrays), string,
-// bool, nil, and json.Number (numbers, because decodeJSON calls UseNumber). A type
-// switch is the idiomatic way to handle "it could be any of these":
-//
-//	switch v := value.(type) {
-//	case string:  ...
-//	case []any:   ...
-//	}
+// Everything here is a pure function (no network, no clock), which makes it a good
+// first package to write: read the tests, make them pass one by one.
 package content
 
 import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"reflect"
+	"strconv"
+	"strings"
+	"unicode"
 
 	"github.com/kevinp260/uptime-monitor/agent/internal/api"
 )
@@ -32,87 +26,167 @@ type Outcome struct {
 	Message string
 }
 
+const shownValueChars = 80
+
 // HasChecks reports whether the monitor configures any content check, i.e. whether
-// the checker needs to read the response body at all. Fields that contain only
-// spaces do not count.
+// the checker needs to read the response body at all.
 func HasChecks(m api.Monitor) bool {
-	// TODO(milestone 2)
-	return false
+	return strings.TrimSpace(m.KeywordPresent) != "" ||
+		strings.TrimSpace(m.KeywordAbsent) != "" ||
+		strings.TrimSpace(m.JSONPath) != ""
 }
 
 // ParsePath splits "checks.database" or "$.items.0.state" into its segments.
-//
-// Trim spaces, drop a leading "$.", then split on ".". Return an error when the path
-// is empty, or when any segment is empty or contains a space (unicode.IsSpace).
-// Use the same error texts as parse_json_path in content_checks.py.
 func ParsePath(path string) ([]string, error) {
-	// TODO(milestone 2)
-	return nil, errors.New("ParsePath is not implemented yet")
+	path = strings.TrimSpace(path)
+	path = strings.TrimPrefix(path, "$.")
+	if path == "" {
+		return nil, errors.New("Enter a field path such as status or checks.database.")
+	}
+	segments := strings.Split(path, ".")
+	for _, segment := range segments {
+		if segment == "" || strings.IndexFunc(segment, unicode.IsSpace) >= 0 {
+			return nil, errors.New("Use dot-separated field names without spaces, e.g. checks.database or items.0.status.")
+		}
+	}
+	return segments, nil
 }
 
-// Lookup walks decoded JSON along the segments and returns (value, true), or
-// (nil, false) when the path does not exist. On an object, a segment is a key. On an
-// array, a segment must be a whole number (strconv.Atoi); negative numbers count from
-// the end, so "-1" is the last element, like in Python.
+// Lookup walks decoded JSON (maps, slices, values) along the segments. A numeric
+// segment indexes a list; negative numbers count from the end, like Python.
 func Lookup(data any, segments []string) (any, bool) {
-	// TODO(milestone 2)
-	return nil, false
+	current := data
+	for _, segment := range segments {
+		switch node := current.(type) {
+		case map[string]any:
+			value, ok := node[segment]
+			if !ok {
+				return nil, false
+			}
+			current = value
+		case []any:
+			index, err := strconv.Atoi(segment)
+			if err != nil {
+				return nil, false
+			}
+			if index < 0 {
+				index += len(node)
+			}
+			if index < 0 || index >= len(node) {
+				return nil, false
+			}
+			current = node[index]
+		default:
+			return nil, false
+		}
+	}
+	return current, true
 }
 
-// ValueMatches compares a decoded JSON value with the expected text from the form
-// (trim the expected text first):
-//
-//	string       exact match ("OK" does not match "ok")
-//	nil          expected is "null", ignoring case
-//	bool         expected is "true"/"false", ignoring case
-//	json.Number  both parse as float64 and are equal (1 matches "1.0")
-//	anything else (objects, arrays): decode expected with decodeJSON and compare
-//	             with reflect.DeepEqual
+// ValueMatches compares a decoded JSON value with the expected text from the form.
+// Strings compare exactly; true/false/null ignore case; numbers compare numerically
+// (1 matches "1.0"); objects and arrays compare as JSON.
 func ValueMatches(value any, expected string) bool {
-	// TODO(milestone 2)
-	return false
+	expected = strings.TrimSpace(expected)
+	switch v := value.(type) {
+	case string:
+		return v == expected
+	case nil:
+		return strings.ToLower(expected) == "null"
+	case bool:
+		return strconv.FormatBool(v) == strings.ToLower(expected)
+	case json.Number:
+		got, err1 := v.Float64()
+		want, err2 := strconv.ParseFloat(expected, 64)
+		return err1 == nil && err2 == nil && got == want
+	default:
+		var parsed any
+		if err := decodeJSON([]byte(expected), &parsed); err != nil {
+			return false
+		}
+		return reflect.DeepEqual(parsed, value)
+	}
 }
 
-// Show formats a JSON value for a failure message: a string is wrapped in double
-// quotes; anything else is written as compact JSON (use a json.Encoder with
-// SetEscapeHTML(false) so "<b>" stays readable, and drop the trailing newline).
-// If the text is longer than 80 characters (runes, not bytes!), keep the first 79
-// and add "…" — before adding the quotes.
+// Show formats a JSON value for a failure message: strings in quotes, everything
+// else as compact JSON, cut to 80 characters with "…".
 func Show(value any) string {
-	// TODO(milestone 2)
-	return ""
+	text := ""
+	if s, ok := value.(string); ok {
+		text = s
+	} else {
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		_ = enc.Encode(value)
+		text = strings.TrimSuffix(buf.String(), "\n")
+	}
+	runes := []rune(text)
+	if len(runes) > shownValueChars {
+		text = string(runes[:shownValueChars-1]) + "…"
+	}
+	if _, ok := value.(string); ok {
+		return `"` + text + `"`
+	}
+	return text
 }
 
-// SizeLabel turns a byte limit into "128 KB" (from 1024 bytes up, whole KB) or
-// "500 bytes".
+// SizeLabel turns a byte limit into "128 KB" (from 1024 bytes) or "500 bytes".
 func SizeLabel(maxBytes int) string {
-	// TODO(milestone 2)
-	return ""
+	if maxBytes >= 1024 {
+		return fmt.Sprintf("%d KB", maxBytes/1024)
+	}
+	return fmt.Sprintf("%d bytes", maxBytes)
 }
 
 // Evaluate runs the monitor's checks, in order: must contain, must not contain, JSON.
 // body is at most maxBytes long; truncated says whether the real body was longer.
-// The first failing check decides the message; with no failures, OK is true.
-//
-//  1. Turn body into a string, replacing invalid UTF-8 (strings.ToValidUTF8).
-//     Compare keywords case-insensitively (strings.ToLower on both sides).
-//  2. KeywordPresent missing  -> `Expected text "X" not found`, plus
-//     ` in the first 128 KB` (SizeLabel) when truncated.
-//  3. KeywordAbsent present   -> `Unwanted text "X" found`
-//  4. JSONPath set:
-//     truncated               -> "JSON response is larger than 128 KB"
-//     not valid JSON          -> "Response is not valid JSON"   (use decodeJSON)
-//     path invalid            -> "Invalid JSON field path X"
-//     field missing           -> "JSON field X is missing"
-//     JSONExpected set and !ValueMatches -> `JSON field X is <Show(value)>, expected "Y"`
-//     JSONExpected empty and value is nil -> "JSON field X is null"
 func Evaluate(m api.Monitor, body []byte, truncated bool, maxBytes int) Outcome {
-	// TODO(milestone 2)
-	return Outcome{}
+	text := strings.ToValidUTF8(string(body), "�")
+	folded := strings.ToLower(text)
+
+	if present := strings.TrimSpace(m.KeywordPresent); present != "" && !strings.Contains(folded, strings.ToLower(present)) {
+		where := ""
+		if truncated {
+			where = " in the first " + SizeLabel(maxBytes)
+		}
+		return Outcome{Message: fmt.Sprintf(`Expected text "%s" not found%s`, present, where)}
+	}
+	if absent := strings.TrimSpace(m.KeywordAbsent); absent != "" && strings.Contains(folded, strings.ToLower(absent)) {
+		return Outcome{Message: fmt.Sprintf(`Unwanted text "%s" found`, absent)}
+	}
+
+	path := strings.TrimSpace(m.JSONPath)
+	if path == "" {
+		return Outcome{OK: true}
+	}
+	if truncated {
+		return Outcome{Message: "JSON response is larger than " + SizeLabel(maxBytes)}
+	}
+	var data any
+	if err := decodeJSON(body, &data); err != nil {
+		return Outcome{Message: "Response is not valid JSON"}
+	}
+	segments, err := ParsePath(path)
+	if err != nil {
+		return Outcome{Message: "Invalid JSON field path " + path}
+	}
+	value, found := Lookup(data, segments)
+	if !found {
+		return Outcome{Message: fmt.Sprintf("JSON field %s is missing", path)}
+	}
+	expected := strings.TrimSpace(m.JSONExpected)
+	if expected != "" {
+		if !ValueMatches(value, expected) {
+			return Outcome{Message: fmt.Sprintf(`JSON field %s is %s, expected "%s"`, path, Show(value), expected)}
+		}
+	} else if value == nil {
+		return Outcome{Message: fmt.Sprintf("JSON field %s is null", path)}
+	}
+	return Outcome{OK: true}
 }
 
 // decodeJSON decodes exactly one JSON value, keeping numbers as json.Number.
-// GIVEN: use it in Evaluate and ValueMatches (the tests use it too).
 func decodeJSON(data []byte, into any) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()

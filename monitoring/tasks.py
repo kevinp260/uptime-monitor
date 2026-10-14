@@ -106,7 +106,19 @@ def _claim_notification_event(event_id):
         if not event or event.status in {
             NotificationEvent.Status.SENT,
             NotificationEvent.Status.FALLBACK,
+            NotificationEvent.Status.CANCELLED,
         }:
+            return None
+        if (
+            event.event_type == NotificationEvent.EventType.WARNING
+            and event.warning is not None
+            and event.warning.resolved_at is not None
+        ):
+            # The warning is already over (fixed, or closed by a settings change) and
+            # its opening alert never went out: telling the user now would be stale.
+            event.status = NotificationEvent.Status.CANCELLED
+            event.claimed_until = None
+            event.save(update_fields=["status", "claimed_until"])
             return None
         if event.status == NotificationEvent.Status.PROCESSING and event.claimed_until and event.claimed_until > now:
             return None
