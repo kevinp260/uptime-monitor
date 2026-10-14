@@ -36,6 +36,10 @@ class MonitorForm(forms.ModelForm):
             "follow_redirects",
             "slow_alerts_enabled",
             "slow_threshold_ms",
+            "keyword_present",
+            "keyword_absent",
+            "json_path",
+            "json_expected",
         ]
         help_texts = {
             "failure_threshold": "Consecutive failed checks required before declaring DOWN.",
@@ -43,8 +47,18 @@ class MonitorForm(forms.ModelForm):
             "expected_status_min": "Lowest accepted final HTTP status.",
             "expected_status_max": "Highest accepted final HTTP status.",
             "slow_threshold_ms": "Optional. Blank = automatic, based on this site's usual 7-day speed.",
+            "keyword_present": "Fail the check if the page does not contain this text. Not case-sensitive.",
+            "keyword_absent": "Fail the check if the page contains this text, e.g. Maintenance. Not case-sensitive.",
+            "json_path": "Dot-separated field in a JSON response, e.g. status, checks.database or items.0.state.",
+            "json_expected": "Value the field must equal, e.g. ok, true or 200. Blank = the field must exist and not be null.",
         }
-        labels = {"slow_threshold_ms": "Slow alert threshold (ms)"}
+        labels = {
+            "slow_threshold_ms": "Slow alert threshold (ms)",
+            "keyword_present": "Page must contain",
+            "keyword_absent": "Page must not contain",
+            "json_path": "JSON field",
+            "json_expected": "Expected value",
+        }
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -53,6 +67,21 @@ class MonitorForm(forms.ModelForm):
             if not isinstance(field.widget, forms.CheckboxInput):
                 field.widget.attrs.setdefault("class", "field-control")
         self.fields["slow_threshold_ms"].widget.attrs.update({"placeholder": "Automatic", "step": 50})
+        placeholders = {
+            "keyword_present": "e.g. Sign in",
+            "keyword_absent": "e.g. Maintenance",
+            "json_path": "e.g. checks.database",
+            "json_expected": "e.g. ok",
+        }
+        for name, placeholder in placeholders.items():
+            self.fields[name].widget.attrs.update({"placeholder": placeholder, "autocomplete": "off", "spellcheck": "false"})
+
+    def clean(self):
+        cleaned = super().clean()
+        for name in ("keyword_present", "keyword_absent", "json_path", "json_expected"):
+            if isinstance(cleaned.get(name), str):
+                cleaned[name] = cleaned[name].strip()
+        return cleaned
 
     def clean_url(self):
         url = self.cleaned_data["url"]

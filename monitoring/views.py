@@ -205,6 +205,10 @@ def monitor_detail(request, pk):
     )
 
 
+def _form_context():
+    return {"content_max_kb": settings.CONTENT_CHECK_MAX_BYTES // 1024}
+
+
 @otp_required
 def monitor_create(request):
     form = MonitorForm(request.POST or None)
@@ -212,7 +216,7 @@ def monitor_create(request):
         monitor = form.save()
         messages.success(request, f"Monitor “{monitor.name}” created and scheduled.")
         return redirect("monitoring:monitor_detail", pk=monitor.pk)
-    return render(request, "monitoring/monitor_form.html", {"form": form, "title": "Add monitor"})
+    return render(request, "monitoring/monitor_form.html", {"form": form, "title": "Add monitor", **_form_context()})
 
 
 @otp_required
@@ -226,7 +230,7 @@ def monitor_edit(request, pk):
     return render(
         request,
         "monitoring/monitor_form.html",
-        {"form": form, "monitor": monitor, "title": f"Edit {monitor.name}"},
+        {"form": form, "monitor": monitor, "title": f"Edit {monitor.name}", **_form_context()},
     )
 
 
