@@ -79,6 +79,31 @@
     </div>
   </section>
 
+  {% if has_agents %}
+  <section class="card panel locations-card">
+    <div class="panel-header"><h2>Locations</h2><span class="muted">DOWN needs {{ majority_needed }} of {{ voting_count }} active location{{ voting_count|pluralize }}</span></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Location</th><th>Sees</th><th>Last check</th><th>Result</th><th>Response</th><th>24h uptime</th><th>Certificate</th></tr></thead>
+      <tbody>
+      {% for row in locations %}
+        <tr class="{% if not row.voting %}vote-off{% endif %}">
+          <td><span class="location-name">{% include "monitoring/_icon.html" with name="globe" %} {{ row.name }}</span>{% if not row.voting %}<div class="subtext">{% if row.fresh %}agent disabled{% else %}no recent results, not voting{% endif %}</div>{% endif %}</td>
+          <td><span class="badge badge-{{ row.status.state|lower }}">{{ row.status.state }}</span>{% if row.status.consecutive_failures and row.status.state != "DOWN" %}<div class="subtext text-warning">{{ row.status.consecutive_failures }} failed in a row</div>{% endif %}</td>
+          <td>{% if row.status.last_checked_at %}<span title="{{ row.status.last_checked_at|date:'M j, H:i:s' }}">{{ row.status.last_checked_at|ago }}</span>{% else %}Never{% endif %}</td>
+          <td>{% if row.status.last_success is False %}<span class="text-down" title="{{ row.status.last_error }}">{{ row.status.last_error|truncatechars:36 }}</span>{% elif row.status.last_status_code %}HTTP {{ row.status.last_status_code }}{% else %}—{% endif %}</td>
+          <td>{% if row.status.last_response_time_ms != None %}{{ row.status.last_response_time_ms }} ms{% else %}—{% endif %}</td>
+          <td>{% if row.uptime_24h != None %}<span class="uptime-{{ row.uptime_level }}">{{ row.uptime_24h }}%</span>{% else %}<span class="muted">No data</span>{% endif %}</td>
+          <td>{% if row.tls_days_left != None %}{{ row.tls_days_left }} day{{ row.tls_days_left|pluralize }}{% else %}—{% endif %}</td>
+        </tr>
+      {% empty %}
+        <tr><td colspan="7" class="empty-cell">No location has checked this monitor yet.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+    <p class="muted locations-note">Charts, uptime and slow alerts above use the {{ primary_name }} only, so response times from different places are never mixed.</p>
+  </section>
+  {% endif %}
+
   <section class="metrics-grid">
     <div class="metric card"><span>Last checked</span><strong>{% if monitor.last_checked_at %}{{ monitor.last_checked_at|date:"M j, Y H:i:s" }}{% else %}Never{% endif %}</strong></div>
     <div class="metric card"><span>Latest result</span><strong>{% if monitor.last_error %}<span class="text-down" title="{{ monitor.last_error }}">{{ monitor.last_error|truncatechars:30 }}</span>{% elif monitor.last_status_code %}HTTP {{ monitor.last_status_code }}{% else %}—{% endif %}</strong>{% if monitor.last_error and monitor.last_status_code %}<small class="metric-sub">HTTP {{ monitor.last_status_code }}</small>{% endif %}</div>
@@ -89,8 +114,8 @@
   <div class="two-column">
     <section class="card panel">
       <div class="panel-header"><h2>Recent checks</h2><a class="panel-link" href="{% url 'monitoring:check_history' monitor.pk %}">View all {% include "monitoring/_icon.html" with name="arrow-right" %}</a></div>
-      <div class="table-wrap"><table><thead><tr><th>Time</th><th>Result</th><th>Response</th></tr></thead><tbody>
-      {% for check in recent_checks %}<tr><td>{{ check.checked_at|date:"M j, H:i:s" }}</td><td>{% if check.success %}<span class="result-indicator text-up">{% include "monitoring/_icon.html" with name="circle-check" %} HTTP {{ check.status_code }}</span>{% else %}<span class="result-indicator text-down">{% include "monitoring/_icon.html" with name="circle-x" %} {{ check.error_message|default:check.error_type|truncatechars:40 }}</span>{% endif %}</td><td>{% if check.response_time_ms != None %}{{ check.response_time_ms }} ms{% else %}—{% endif %}</td></tr>{% empty %}<tr><td colspan="3" class="empty-cell">No checks recorded.</td></tr>{% endfor %}
+      <div class="table-wrap"><table><thead><tr><th>Time</th>{% if has_agents %}<th>Location</th>{% endif %}<th>Result</th><th>Response</th></tr></thead><tbody>
+      {% for check in recent_checks %}<tr><td>{{ check.checked_at|date:"M j, H:i:s" }}</td>{% if has_agents %}<td class="subtext">{{ check.agent.name|default:primary_name }}</td>{% endif %}<td>{% if check.success %}<span class="result-indicator text-up">{% include "monitoring/_icon.html" with name="circle-check" %} HTTP {{ check.status_code }}</span>{% else %}<span class="result-indicator text-down">{% include "monitoring/_icon.html" with name="circle-x" %} {{ check.error_message|default:check.error_type|truncatechars:40 }}</span>{% endif %}</td><td>{% if check.response_time_ms != None %}{{ check.response_time_ms }} ms{% else %}—{% endif %}</td></tr>{% empty %}<tr><td colspan="{% if has_agents %}4{% else %}3{% endif %}" class="empty-cell">No checks recorded.</td></tr>{% endfor %}
       </tbody></table></div>
     </section>
     <section class="card panel">

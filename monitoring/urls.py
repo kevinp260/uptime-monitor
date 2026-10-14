@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import views
+from . import api, views
 
 
 app_name = "monitoring"
@@ -27,4 +27,10 @@ urlpatterns = [
         name="push_subscription_delete",
     ),
     path("notifications/test/", views.push_notification_test, name="push_notification_test"),
+    path("agents/", views.agent_list, name="agent_list"),
+    path("agents/<int:pk>/toggle/", views.agent_toggle, name="agent_toggle"),
+    path("agents/<int:pk>/rotate/", views.agent_rotate, name="agent_rotate"),
+    path("agents/<int:pk>/delete/", views.agent_delete, name="agent_delete"),
+    path("api/agent/v1/config", api.agent_config, name="agent_api_config"),
+    path("api/agent/v1/results", api.agent_results, name="agent_api_results"),
 ]

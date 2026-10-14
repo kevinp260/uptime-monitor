@@ -2,6 +2,9 @@
 
 Everything here is check-based (successful checks / total checks), like the rest of
 the app, and is computed from ``CheckResult`` rows inside the retention window.
+Charts, uptime and baselines use the built-in checker only (``agent IS NULL``), so
+response times from different locations are never mixed; agents get their own
+per-location figures (see ``location_rows``).
 """
 
 import math
@@ -97,6 +100,7 @@ def compute_latency_baseline(monitor_id, *, now=None):
     values = sorted(
         CheckResult.objects.filter(
             monitor_id=monitor_id,
+            agent__isnull=True,
             success=True,
             response_time_ms__isnull=False,
             checked_at__gte=now - timedelta(days=BASELINE_DAYS),
@@ -213,7 +217,7 @@ def hourly_buckets(monitor_ids, *, now=None, hours=24):
     current_hour = now.replace(minute=0, second=0, microsecond=0)
     first_hour = current_hour - timedelta(hours=hours - 1)
     rows = (
-        CheckResult.objects.filter(monitor_id__in=monitor_ids, checked_at__gte=first_hour)
+        CheckResult.objects.filter(monitor_id__in=monitor_ids, agent__isnull=True, checked_at__gte=first_hour)
         .annotate(hour=TruncHour("checked_at", tzinfo=UTC))
         .values("monitor_id", "hour")
         .annotate(
@@ -290,7 +294,7 @@ def latency_series(monitor, range_key=DEFAULT_RANGE, *, now=None):
     buckets = [LatencyBucket(start + bucket_size * i, start + bucket_size * (i + 1)) for i in range(count)]
 
     all_times = []
-    rows = monitor.checks.filter(checked_at__gte=start, checked_at__lt=end).values_list(
+    rows = monitor.checks.filter(agent__isnull=True, checked_at__gte=start, checked_at__lt=end).values_list(
         "checked_at", "success", "response_time_ms"
     )
     for checked_at, success, response_ms in rows.iterator(chunk_size=5000):
@@ -354,7 +358,7 @@ def daily_uptime(monitor, *, days=90, now=None):
     first_day = today - timedelta(days=days - 1)
     tz = timezone.get_current_timezone()
     rows = (
-        monitor.checks.filter(checked_at__gte=now - timedelta(days=days + 1))
+        monitor.checks.filter(agent__isnull=True, checked_at__gte=now - timedelta(days=days + 1))
         .annotate(day=TruncDate("checked_at", tzinfo=tz))
         .values("day")
         .annotate(total=Count("pk"), successes=Count("pk", filter=Q(success=True)))
@@ -382,7 +386,7 @@ def uptime_periods(monitor, *, now=None):
         since = now - delta
         aggregates[f"{key}_total"] = Count("pk", filter=Q(checked_at__gte=since))
         aggregates[f"{key}_ok"] = Count("pk", filter=Q(checked_at__gte=since, success=True))
-    data = monitor.checks.filter(checked_at__gte=now - periods["30d"]).aggregate(**aggregates)
+    data = monitor.checks.filter(agent__isnull=True, checked_at__gte=now - periods["30d"]).aggregate(**aggregates)
     return [
         {
             "key": key,
@@ -394,3 +398,64 @@ def uptime_periods(monitor, *, now=None):
         }
         for key in periods
     ]
+
+
+# --------------------------------------------------------------------------- locations
+
+
+@dataclass
+class LocationRow:
+    status: object
+    name: str
+    is_primary: bool
+    fresh: bool
+    voting: bool
+    checks_24h: int = 0
+    successes_24h: int = 0
+
+    @property
+    def uptime_24h(self):
+        return uptime_percent(self.successes_24h, self.checks_24h)
+
+    @property
+    def uptime_level(self):
+        return uptime_level(self.successes_24h, self.checks_24h)
+
+    @property
+    def tls_days_left(self):
+        expires = self.status.tls_expires_at
+        if not expires:
+            return None
+        return max(0, int((expires - timezone.now()).total_seconds() // 86400))
+
+
+def location_rows(monitor, *, now=None):
+    """One row per location that has checked this monitor: built-in checker first."""
+    from monitoring.models import LocationStatus
+
+    now = now or timezone.now()
+    statuses = list(LocationStatus.objects.select_related("agent").filter(monitor=monitor))
+    counts = {
+        row["agent_id"]: row
+        for row in monitor.checks.filter(checked_at__gte=now - timedelta(hours=24))
+        .values("agent_id")
+        .annotate(total=Count("pk"), successes=Count("pk", filter=Q(success=True)))
+    }
+    rows = []
+    for status in statuses:
+        fresh = status.is_fresh(now, monitor)
+        enabled = status.agent_id is None or status.agent.enabled
+        count = counts.get(status.agent_id, {})
+        rows.append(
+            LocationRow(
+                status=status,
+                name=status.location_name,
+                is_primary=status.agent_id is None,
+                fresh=fresh,
+                voting=fresh and enabled,
+                checks_24h=count.get("total", 0),
+                successes_24h=count.get("successes", 0),
+            )
+        )
+    rows.sort(key=lambda row: (not row.is_primary, row.name.lower()))
+    return rows

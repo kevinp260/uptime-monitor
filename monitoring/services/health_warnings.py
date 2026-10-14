@@ -133,7 +133,7 @@ def evaluate_slow(monitor, *, now):
         return []
 
     recent = list(
-        CheckResult.objects.filter(monitor=monitor)
+        CheckResult.objects.filter(monitor=monitor, agent__isnull=True)
         .order_by("-checked_at", "-pk")
         .values_list("success", "response_time_ms")[: settings.SLOW_RESPONSE_WINDOW]
     )

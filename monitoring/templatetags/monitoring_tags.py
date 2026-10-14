@@ -1,4 +1,6 @@
 from django import template
+from django.utils import timezone
+from django.utils.timesince import timesince
 
 
 register = template.Library()
@@ -22,3 +24,13 @@ def duration(value):
     if not parts:
         parts.append(f"{seconds}s")
     return " ".join(parts)
+
+
+@register.filter
+def ago(value):
+    """Compact relative time with one unit: "just now", "5 minutes ago", "10 hours ago"."""
+    if not value:
+        return "Never"
+    if (timezone.now() - value).total_seconds() < 60:
+        return "just now"
+    return f"{timesince(value, depth=1)} ago"

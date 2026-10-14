@@ -1,0 +1,30 @@
+{
+  "results": [
+    {
+      "check_id": "6f1c2d4e-8a1b-4c3d-9e5f-1a2b3c4d5e6f",
+      "monitor_id": 1,
+      "checked_at": "2026-10-14T08:00:00Z",
+      "success": true,
+      "status_code": 200,
+      "response_time_ms": 184,
+      "error_type": "",
+      "error_message": "",
+      "final_url": "https://expenshare.net/",
+      "tls_expires_at": "2026-12-26T10:00:00Z",
+      "tls_host": "expenshare.net"
+    },
+    {
+      "check_id": "0b9a8c7d-6e5f-4a3b-8c2d-1e0f9a8b7c6d",
+      "monitor_id": 2,
+      "checked_at": "2026-10-14T08:00:01Z",
+      "success": false,
+      "status_code": 200,
+      "response_time_ms": 92,
+      "error_type": "CONTENT_ERROR",
+      "error_message": "JSON field checks.database is \"error\", expected \"ok\"",
+      "final_url": "https://api.petpal.app/health/ready/",
+      "tls_expires_at": null,
+      "tls_host": ""
+    }
+  ]
+}

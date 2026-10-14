@@ -57,6 +57,7 @@ class EmailNotificationProvider(NotificationProvider):
                 f"Detected: {_format_time(incident.detected_at)}",
                 f"First failed check: {_format_time(incident.started_at)}",
                 f"Confirmed failures: {incident.failure_count}",
+                *([f"Failing from: {incident.detected_from}"] if "," in incident.detected_from else []),
                 f"Last response time: {monitor.last_response_time_ms} ms" if monitor.last_response_time_ms is not None else "Last response time: unavailable",
                 "",
                 f"Incident ID: {incident.pk}",
