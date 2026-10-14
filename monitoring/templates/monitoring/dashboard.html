@@ -1,4 +1,5 @@
 {% extends "monitoring/base.html" %}
+{% load monitoring_tags %}
 {% block title %}Monitors · Uptime Monitor{% endblock %}
 {% block body_attrs %} data-autorefresh="60"{% endblock %}
 {% block content %}
@@ -48,12 +49,13 @@
             <td class="cell-state">
               <span class="badge badge-{{ monitor.display_state|lower }}">{{ monitor.display_state }}</span>
               {% for warning in monitor.open_warnings %}<span class="badge badge-warning" title="{{ warning.detail }}">{% if warning.kind == "SSL_EXPIRY" %}SSL{% else %}SLOW{% endif %}</span>{% endfor %}
+              {% if monitor.failing_from %}<div class="subtext text-warning">Failing from {{ monitor.failing_from|join:", " }}</div>{% endif %}
               {% if monitor.enabled and monitor.current_state == "DOWN" and monitor.last_error %}<div class="subtext text-down truncate" title="{{ monitor.last_error }}">{{ monitor.last_error|truncatechars:40 }}</div>{% endif %}
             </td>
             <td class="cell-strip" data-label="Last 24 hours">{{ monitor.hourly_strip }}</td>
             <td class="cell-response" data-label="Response"><div class="response-cell">{{ monitor.sparkline }}<span class="response-value">{% if monitor.last_response_time_ms != None %}{{ monitor.last_response_time_ms }} ms{% else %}—{% endif %}</span></div></td>
             <td class="cell-uptime" data-label="24h uptime">{% if monitor.uptime_24h != None %}<span class="uptime-value uptime-{{ monitor.uptime_level }}">{{ monitor.uptime_24h }}%</span>{% else %}<span class="muted">No data</span>{% endif %}</td>
-            <td class="cell-last" data-label="Last check">{% if monitor.last_checked_at %}<span title="{{ monitor.last_checked_at|date:'M j, H:i:s' }}">{{ monitor.last_checked_at|timesince }} ago</span>{% else %}Never{% endif %}</td>
+            <td class="cell-last" data-label="Last check">{% if monitor.last_checked_at %}<span title="{{ monitor.last_checked_at|date:'M j, H:i:s' }}">{{ monitor.last_checked_at|ago }}</span>{% else %}Never{% endif %}</td>
           </tr>
         {% endfor %}
         </tbody>

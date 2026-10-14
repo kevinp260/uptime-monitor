@@ -1,0 +1,68 @@
+{% extends "monitoring/base.html" %}
+{% load monitoring_tags %}
+{% block title %}Agents · Uptime Monitor{% endblock %}
+{% block content %}
+<main class="container">
+  <header class="page-header">
+    <div>
+      <div class="eyebrow">Check locations</div>
+      <h1>Agents</h1>
+      <p class="muted">Agents check every enabled monitor from another place. A monitor is DOWN only when a majority of the locations that reported recently see it down.</p>
+    </div>
+  </header>
+
+  {% if new_agent %}
+  <section class="card token-card" aria-labelledby="token-title">
+    <h2 id="token-title">{% include "monitoring/_icon.html" with name="shield-check" %} Token for {{ new_agent.name }}</h2>
+    <p>Copy it now: it is shown <strong>only once</strong> and only a hash is stored. If you lose it, issue a new one.</p>
+    <pre class="token-block"><code>UPTIME_SERVER_URL={{ server_url }}
+UPTIME_AGENT_TOKEN={{ new_token }}</code></pre>
+    <p class="muted">Put these two lines in the agent's environment file. The agent's host must be on your tailnet to reach this private address. See <code>agent/README.md</code>.</p>
+  </section>
+  {% endif %}
+
+  <section class="card table-card">
+    <div class="table-toolbar"><h2>Locations</h2><span class="muted">{{ online_count }} of {{ agents|length }} agent{{ agents|length|pluralize }} online</span></div>
+    <div class="table-wrap">
+      <table class="agent-table">
+        <thead><tr><th>Location</th><th>Status</th><th>Last seen</th><th>Version</th><th>Token</th><th><span class="visually-hidden">Actions</span></th></tr></thead>
+        <tbody>
+          <tr>
+            <td class="cell-name"><strong>{{ primary_name }}</strong><div class="subtext">Built-in checker on this server</div></td>
+            <td class="cell-status"><span class="badge badge-up">BUILT-IN</span></td>
+            <td class="cell-meta" data-label="Last seen">—</td><td class="cell-meta" data-label="Version">—</td><td class="cell-meta" data-label="Token">—</td><td class="cell-actions"></td>
+          </tr>
+          {% for agent in agents %}
+          <tr>
+            <td class="cell-name"><strong>{{ agent.name }}</strong><div class="subtext">Added {{ agent.created_at|date:"M j, Y" }}</div></td>
+            <td class="cell-status">{% if agent.status == "online" %}<span class="badge badge-up">ONLINE</span>{% elif agent.status == "offline" %}<span class="badge badge-down">OFFLINE</span>{% elif agent.status == "never" %}<span class="badge badge-unknown">NOT CONNECTED</span>{% else %}<span class="badge badge-disabled">DISABLED</span>{% endif %}</td>
+            <td class="cell-meta" data-label="Last seen">{% if agent.last_seen_at %}<span title="{{ agent.last_seen_at|date:'M j, H:i:s' }}">{{ agent.last_seen_at|ago }}</span>{% else %}Never{% endif %}</td>
+            <td class="cell-meta subtext" data-label="Version">{{ agent.last_version|default:"—" }}</td>
+            <td class="cell-meta" data-label="Token"><code>{{ agent.token_hint }}</code></td>
+            <td class="cell-actions"><div class="row-actions">
+              <form method="post" action="{% url 'monitoring:agent_rotate' agent.pk %}">{% csrf_token %}<button class="button button-small" type="submit">New token</button></form>
+              <form method="post" action="{% url 'monitoring:agent_toggle' agent.pk %}">{% csrf_token %}<button class="button button-small" type="submit">{% if agent.enabled %}Disable{% else %}Enable{% endif %}</button></form>
+              <a class="button button-small danger-link-button" href="{% url 'monitoring:agent_delete' agent.pk %}">Delete</a>
+            </div></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card form-card agent-form">
+    <h2>Add an agent</h2>
+    <form method="post" class="inline-form">
+      {% csrf_token %}
+      <div class="field-group">
+        <label for="agent-name">Location name</label>
+        <input id="agent-name" class="field-control" name="name" maxlength="{{ name_max }}" value="{{ form_name }}" placeholder="e.g. Frankfurt VPS" autocomplete="off" required>
+        <div class="help">Shown on monitor pages and in alerts, e.g. “Failing from: Frankfurt VPS, {{ primary_name }}”.</div>
+        {% if form_error %}<ul class="errorlist"><li>{{ form_error }}</li></ul>{% endif %}
+      </div>
+      <button class="button button-primary" type="submit">{% include "monitoring/_icon.html" with name="plus" %} Create agent</button>
+    </form>
+  </section>
+</main>
+{% endblock %}

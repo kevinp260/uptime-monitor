@@ -7,3 +7,7 @@ staticfiles/
 .coverage
 .pytest_cache/
 celerybeat-schedule*
+
+# Go agent build output
+/agent/uptime-agent
+/agent/*.test
