@@ -33,8 +33,7 @@ type Runner struct {
 }
 
 // SetMonitors replaces the monitors to check. It is safe to call from any goroutine,
-// before or while Run is running. GIVEN: the mutex makes the hand-over to Run's loop
-// safe; Run picks the new list up with takeMonitors on its next tick.
+// before or while Run is running.
 func (r *Runner) SetMonitors(monitors []api.Monitor) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -42,8 +41,6 @@ func (r *Runner) SetMonitors(monitors []api.Monitor) {
 	r.changed = true
 }
 
-// takeMonitors returns the latest list from SetMonitors and whether it changed since
-// the last call. GIVEN.
 func (r *Runner) takeMonitors() ([]api.Monitor, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -52,7 +49,6 @@ func (r *Runner) takeMonitors() ([]api.Monitor, bool) {
 	return monitors, changed
 }
 
-// defaults fills in zero settings. GIVEN: call it at the start of Run.
 func (r *Runner) defaults() {
 	if r.Concurrency <= 0 {
 		r.Concurrency = 20
@@ -74,33 +70,96 @@ func (r *Runner) defaults() {
 	}
 }
 
-// Run checks monitors until ctx is cancelled, then shuts down cleanly and returns nil.
+type finished struct {
+	id     int
+	result api.Result
+}
+
+// Run blocks until ctx is cancelled. Then it stops starting new checks, waits for
+// running ones, makes one last attempt (up to 5 seconds) to submit what is buffered,
+// and returns nil.
 //
-// MILESTONE 6. This is where Go's concurrency comes in. Suggested design:
-//
-//   - One loop goroutine (this function) owns a Schedule and a Buffer, so they need
-//     no locks. Call r.defaults() first.
-//   - Each due monitor's check runs in its own goroutine. A buffered channel of size
-//     r.Concurrency works as a semaphore: send to take a slot, receive to free it.
-//   - Finished checks report back to the loop over a channel (monitor ID + Result),
-//     and the loop calls schedule.Done and buffer.Add.
-//   - The loop is a `for { select { ... } }` over:
-//     a time.Ticker every r.Tick   -> apply r.takeMonitors() if changed, start due checks
-//     the results channel          -> Done + Add
-//     a time.Ticker every r.SubmitEvery -> send the buffer in batches of r.BatchSize;
-//     on error PutBack and stop until next time
-//     ctx.Done()                   -> shut down (below)
-//     Also run the scheduling step once before the loop, so checks start right away.
-//   - Shutdown: stop starting checks, wait for running ones (sync.WaitGroup) while
-//     still receiving their results (otherwise they block sending and you deadlock),
-//     then try one last submit with a fresh 5-second context (the old one is
-//     cancelled), log buffer.Dropped() if it is above 0, and return nil.
-//   - A check that was still running when ctx was cancelled returns a bogus failure
-//     ("context canceled"). That is not a real failure of the site: discard it.
-//
-// Run the tests with -race: it finds unsynchronised access that tests alone miss.
+// Design: one loop goroutine owns the Schedule and the Buffer, so they need no locks.
+// Each check runs in its own goroutine; a buffered channel used as a semaphore caps
+// how many run at once; finished checks report back over a channel.
 func (r *Runner) Run(ctx context.Context) error {
-	// TODO(milestone 6)
-	<-ctx.Done()
-	return nil
+	r.defaults()
+	schedule := NewSchedule()
+	buffer := NewBuffer(r.BufferSize)
+	done := make(chan finished)
+	slots := make(chan struct{}, r.Concurrency)
+	var wg sync.WaitGroup
+
+	tick := time.NewTicker(r.Tick)
+	defer tick.Stop()
+	submit := time.NewTicker(r.SubmitEvery)
+	defer submit.Stop()
+
+	start := func(m api.Monitor) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case slots <- struct{}{}:
+			case <-ctx.Done():
+				done <- finished{id: m.ID}
+				return
+			}
+			result := r.Check(ctx, m)
+			<-slots
+			if ctx.Err() != nil {
+				// Cut short by shutdown: not a real failure of the site, so discard it.
+				result = api.Result{}
+			}
+			done <- finished{id: m.ID, result: result}
+		}()
+	}
+	flush := func(ctx context.Context) {
+		for buffer.Len() > 0 {
+			batch := buffer.Take(r.BatchSize)
+			if err := r.Submit(ctx, batch); err != nil {
+				buffer.PutBack(batch)
+				r.Logger.Warn("submitting results failed; will retry", "error", err, "waiting", buffer.Len())
+				return
+			}
+		}
+	}
+	schedulePass := func(now time.Time) {
+		if monitors, changed := r.takeMonitors(); changed {
+			schedule.Update(monitors, now)
+		}
+		for _, m := range schedule.Due(now) {
+			start(m)
+		}
+	}
+
+	schedulePass(time.Now())
+	for {
+		select {
+		case now := <-tick.C:
+			schedulePass(now)
+		case f := <-done:
+			schedule.Done(f.id)
+			if f.result.CheckID != "" {
+				buffer.Add(f.result)
+			}
+		case <-submit.C:
+			flush(ctx)
+		case <-ctx.Done():
+			// Collect running checks (they see the cancelled context and finish fast).
+			go func() { wg.Wait(); close(done) }()
+			for f := range done {
+				if f.result.CheckID != "" {
+					buffer.Add(f.result)
+				}
+			}
+			final, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			flush(final)
+			if dropped := buffer.Dropped(); dropped > 0 {
+				r.Logger.Warn("results were dropped because the server was unreachable for too long", "dropped", dropped)
+			}
+			return nil
+		}
+	}
 }

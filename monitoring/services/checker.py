@@ -1,6 +1,7 @@
 import socket
 import ssl
 import time
+import zlib
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from urllib.parse import urljoin, urlsplit
@@ -10,7 +11,7 @@ from django.conf import settings
 
 from monitoring.models import CheckResult
 
-from .content_checks import evaluate_content, has_content_checks
+from .content_checks import ContentResult, evaluate_content, has_content_checks
 from .url_safety import UnsafeTargetError, validate_target_url
 
 
@@ -76,18 +77,74 @@ def _certificate_expiry(response):
         return None
 
 
-def _read_capped(response, max_bytes):
-    """Read at most ``max_bytes`` of the decoded body. Returns (bytes, truncated)."""
-    chunks = []
-    size = 0
-    for chunk in response.iter_bytes():
-        remaining = max_bytes - size
-        if len(chunk) > remaining:
-            chunks.append(chunk[:remaining])
-            return b"".join(chunks), True
-        chunks.append(chunk)
-        size += len(chunk)
-    return b"".join(chunks), False
+class _DeadlineExceeded(Exception):
+    """The whole check (redirects and body included) ran past the monitor's timeout."""
+
+
+class _UnsupportedEncoding(Exception):
+    pass
+
+
+class _BoundedDecoder:
+    """Decompress gzip/deflate without ever producing more than requested.
+
+    httpx decompresses each network chunk in full before handing it over, so a small
+    compressed response can expand to hundreds of megabytes before any size cap
+    applies. Reading raw bytes and decompressing with ``max_length`` keeps memory
+    bounded by the cap no matter how compressible the body is.
+    """
+
+    def __init__(self, content_encoding):
+        encoding = (content_encoding or "").strip().lower()
+        if encoding in ("", "identity"):
+            self._zlib = None
+        elif encoding in ("gzip", "x-gzip"):
+            self._zlib = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        elif encoding == "deflate":
+            self._zlib = zlib.decompressobj(zlib.MAX_WBITS)
+            self._raw_deflate_fallback = True
+        else:
+            raise _UnsupportedEncoding(encoding)
+        self._pending = b""
+
+    def decode(self, data, limit):
+        if self._zlib is None:
+            return data[:limit]
+        try:
+            out = self._zlib.decompress(self._pending + data, limit)
+        except zlib.error:
+            # Some servers send raw deflate without the zlib header.
+            if getattr(self, "_raw_deflate_fallback", False):
+                self._raw_deflate_fallback = False
+                self._zlib = zlib.decompressobj(-zlib.MAX_WBITS)
+                return self.decode(data, limit)
+            raise
+        self._raw_deflate_fallback = False
+        self._pending = self._zlib.unconsumed_tail
+        return out
+
+
+def _read_capped(response, max_bytes, deadline):
+    """Read at most ``max_bytes`` of the decoded body before ``deadline``.
+
+    Returns (bytes, truncated). Memory stays bounded by ``max_bytes`` even for
+    compressed bodies, and a server that drip-feeds data cannot hold the check past
+    the deadline.
+    """
+    if response.is_stream_consumed:
+        # Already in memory (responses built in-process, e.g. by test transports):
+        # httpx has decoded it, so only the size cap applies.
+        content = response.content
+        return content[:max_bytes], len(content) > max_bytes
+    decoder = _BoundedDecoder(response.headers.get("content-encoding"))
+    body = bytearray()
+    for raw in response.iter_raw():  # no chunk_size: it would wait to fill the chunk
+        if time.monotonic() > deadline:
+            raise _DeadlineExceeded()
+        body += decoder.decode(raw, max_bytes + 1 - len(body))
+        if len(body) > max_bytes:
+            return bytes(body[:max_bytes]), True
+    return bytes(body), False
 
 
 def check_http_monitor(monitor):
@@ -97,6 +154,7 @@ def check_http_monitor(monitor):
     the final response's headers, so enabling a content check does not change it.
     """
     started = time.monotonic()
+    deadline = started + float(monitor.timeout_seconds)
     wants_content = has_content_checks(monitor)
     max_bytes = getattr(settings, "CONTENT_CHECK_MAX_BYTES", 131072)
     current_url = monitor.url
@@ -107,7 +165,12 @@ def check_http_monitor(monitor):
         with httpx.Client(timeout=timeout, follow_redirects=False, verify=True) as client:
             for redirect_count in range(MAX_REDIRECTS + 1):
                 validate_target_url(current_url, resolve=True)
-                with client.stream("GET", current_url, headers={"User-Agent": USER_AGENT}) as response:
+                # The timeout covers the whole check: each hop gets only what is left.
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise _DeadlineExceeded()
+                headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "gzip, deflate"}
+                with client.stream("GET", current_url, headers=headers, timeout=httpx.Timeout(remaining)) as response:
                     status_code = response.status_code
                     final_url = str(response.url)
                     location = response.headers.get("location")
@@ -121,10 +184,16 @@ def check_http_monitor(monitor):
                     status_ok = monitor.expected_status_min <= status_code <= monitor.expected_status_max
                     content = None
                     if wants_content and status_ok and not is_redirect:
-                        body, truncated = _read_capped(response, max_bytes)
-                        content = evaluate_content(
-                            monitor, body, truncated=truncated, max_bytes=max_bytes, encoding=response.encoding
-                        )
+                        try:
+                            body, truncated = _read_capped(response, max_bytes, deadline)
+                        except _UnsupportedEncoding as exc:
+                            content = ContentResult(False, f"Response uses an unsupported Content-Encoding ({exc})")
+                        except zlib.error:
+                            content = ContentResult(False, "Response body could not be decompressed")
+                        else:
+                            content = evaluate_content(
+                                monitor, body, truncated=truncated, max_bytes=max_bytes, encoding=response.encoding
+                            )
 
                 if monitor.follow_redirects and status_code in REDIRECT_STATUSES and location:
                     if redirect_count == MAX_REDIRECTS:
@@ -169,7 +238,7 @@ def check_http_monitor(monitor):
         return _failure(started, CheckResult.ErrorType.INVALID_URL, exc, final_url=current_url)
     except (httpx.InvalidURL, ValueError) as exc:
         return _failure(started, CheckResult.ErrorType.INVALID_URL, f"Invalid URL: {exc}", final_url=current_url)
-    except httpx.TimeoutException:
+    except (httpx.TimeoutException, _DeadlineExceeded):
         return _failure(
             started,
             CheckResult.ErrorType.TIMEOUT,
