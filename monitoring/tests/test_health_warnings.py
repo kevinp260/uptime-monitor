@@ -230,3 +230,86 @@ class TaskIntegrationTests(TestCase):
         email_event = NotificationEvent.objects.get(provider="email")
         self.assertEqual(email_event.warning_id, NotificationEvent.objects.get(pk=event_id).warning_id)
         delay.assert_called_once_with(email_event.pk)
+
+
+@override_settings(
+    SLOW_RESPONSE_WINDOW=5, SLOW_RESPONSE_FACTOR=3, SLOW_RESPONSE_MIN_MS=300, WEB_PUSH_ENABLED=False, **EMAIL
+)
+class SettingsChangeTests(TestCase):
+    """Regression tests from code review: warnings must follow settings changes."""
+
+    def setUp(self):
+        from django.contrib.auth import get_user_model
+
+        from monitoring.tests.factories import force_otp_login
+
+        self.monitor = create_monitor(current_state="UP")
+        add_checks(self.monitor, [90, 100, 110] * 40, end=timezone.now() - timedelta(hours=2))
+        self.user = get_user_model().objects.create_user("owner", password="pw")
+        force_otp_login(self.client, self.user)
+
+    def edit(self, **changes):
+        from django.urls import reverse
+
+        data = {
+            "name": "Example",
+            "url": self.monitor.url,
+            "enabled": "on",
+            "interval_seconds": 300,
+            "timeout_seconds": 10,
+            "failure_threshold": 2,
+            "recovery_threshold": 1,
+            "expected_status_min": 200,
+            "expected_status_max": 399,
+            "follow_redirects": "on",
+            "slow_alerts_enabled": "on",
+        }
+        data.update(changes)
+        data = {k: v for k, v in data.items() if v is not None}
+        response = self.client.post(reverse("monitoring:monitor_edit", args=[self.monitor.pk]), data)
+        self.assertEqual(response.status_code, 302)
+        self.monitor.refresh_from_db()
+
+    def open_slow_warning(self):
+        add_checks(self.monitor, [900] * 5, end=timezone.now() - timedelta(minutes=1), step=timedelta(seconds=10))
+        [event_id] = evaluate_health_warnings(self.monitor.pk, healthy(ms=900))
+        return MonitorWarning.objects.get(), NotificationEvent.objects.get(pk=event_id)
+
+    def test_new_url_gets_a_fresh_speed_baseline(self):
+        evaluate_health_warnings(self.monitor.pk, healthy(ms=100))
+        self.monitor.refresh_from_db()
+        self.assertEqual(self.monitor.latency_baseline_ms, 100)
+
+        self.edit(url="https://slower.example.com/")  # a different service, normally ~1 s
+        self.assertIsNotNone(self.monitor.baseline_reset_at)
+        self.assertIsNone(self.monitor.latency_baseline_ms)
+        add_checks(self.monitor, [1000] * 5, end=timezone.now(), step=timedelta(seconds=10))
+        self.assertEqual(evaluate_health_warnings(self.monitor.pk, healthy(ms=1000)), [])
+        self.assertFalse(MonitorWarning.objects.exists())  # not compared with the old 100 ms
+
+    def test_turning_slow_alerts_off_closes_the_warning_and_cancels_its_alert(self):
+        warning, event = self.open_slow_warning()
+        self.edit(slow_alerts_enabled=None)
+        warning.refresh_from_db()
+        event.refresh_from_db()
+        self.assertIsNotNone(warning.resolved_at)
+        self.assertEqual(event.status, NotificationEvent.Status.CANCELLED)
+        self.assertEqual(send_notification_event.run(event.pk)["status"], "skipped")
+        self.assertEqual(len(mail.outbox), 0)
+        self.assertFalse(NotificationEvent.objects.filter(event_type="WARNING_CLEARED").exists())
+
+    def test_disabling_the_monitor_closes_all_its_warnings(self):
+        from django.urls import reverse
+
+        warning, _ = self.open_slow_warning()
+        self.client.post(reverse("monitoring:monitor_toggle", args=[self.monitor.pk]))
+        warning.refresh_from_db()
+        self.assertIsNotNone(warning.resolved_at)
+
+    def test_stale_opening_alert_is_not_sent(self):
+        warning, event = self.open_slow_warning()
+        MonitorWarning.objects.filter(pk=warning.pk).update(resolved_at=timezone.now())  # e.g. fixed while email was failing
+        self.assertEqual(send_notification_event.run(event.pk)["status"], "skipped")
+        event.refresh_from_db()
+        self.assertEqual(event.status, NotificationEvent.Status.CANCELLED)
+        self.assertEqual(len(mail.outbox), 0)

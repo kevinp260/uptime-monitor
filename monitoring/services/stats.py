@@ -95,15 +95,19 @@ class Baseline:
     samples: int
 
 
-def compute_latency_baseline(monitor_id, *, now=None):
+def compute_latency_baseline(monitor_id, *, now=None, since=None):
+    """Median and p95 of healthy built-in checks over 7 days (and after ``since``)."""
     now = now or timezone.now()
+    start = now - timedelta(days=BASELINE_DAYS)
+    if since and since > start:
+        start = since
     values = sorted(
         CheckResult.objects.filter(
             monitor_id=monitor_id,
             agent__isnull=True,
             success=True,
             response_time_ms__isnull=False,
-            checked_at__gte=now - timedelta(days=BASELINE_DAYS),
+            checked_at__gte=start,
             checked_at__lt=now - BASELINE_EXCLUDE_RECENT,
         ).values_list("response_time_ms", flat=True)
     )

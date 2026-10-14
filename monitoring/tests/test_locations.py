@@ -209,3 +209,89 @@ class UpgradeMigrationTests(TransactionTestCase):
         executor = MigrationExecutor(connection)
         executor.loader.build_graph()
         executor.migrate(executor.loader.graph.leaf_nodes())
+
+
+@override_settings(PRIMARY_LOCATION_NAME="Monitor server", WEB_PUSH_ENABLED=False)
+class ReviewFindingTests(TestCase):
+    """Regression tests for issues found in code review of the multi-location logic."""
+
+    def setUp(self):
+        self.monitor = create_monitor(current_state="UP", failure_threshold=2, recovery_threshold=1, interval_seconds=300)
+        self.frankfurt = make_agent("Frankfurt")
+        self.home = make_agent("Home")
+
+    def test_replayed_old_results_do_not_vote(self):
+        now = timezone.now()
+        # Current picture: the built-in checker sees DOWN, Frankfurt sees UP.
+        record_check_outcome(self.monitor.pk, uuid.uuid4(), ok(), agent=self.frankfurt, checked_at=now)
+        record_check_outcome(self.monitor.pk, uuid.uuid4(), bad(), checked_at=now)
+        record_check_outcome(self.monitor.pk, uuid.uuid4(), bad(), checked_at=now)
+        # "Home" was offline and now uploads failures it buffered 40 minutes ago.
+        for minutes in (41, 40):
+            update = record_check_outcome(
+                self.monitor.pk, uuid.uuid4(), bad(), agent=self.home, checked_at=now - timedelta(minutes=minutes)
+            )
+            self.assertFalse(update.applied)
+        self.monitor.refresh_from_db()
+        self.assertEqual(self.monitor.current_state, "UP")  # 1 of 2 current locations, not a majority
+        self.assertFalse(Incident.objects.exists())
+        home = LocationStatus.objects.get(agent=self.home)
+        self.assertEqual(home.state, "DOWN")  # its history is still recorded
+        self.assertEqual(CheckResult.objects.filter(agent=self.home).count(), 2)
+
+    @override_settings(
+        EMAIL_ENABLED=True,
+        ALERT_EMAIL_TO=["owner@example.com"],
+        DEFAULT_FROM_EMAIL="monitor@example.com",
+        EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+    )
+    def test_recovery_email_reports_the_check_that_recovered(self):
+        from django.core import mail
+
+        from monitoring.tasks import send_notification_event
+
+        now = timezone.now()
+        for i in range(2):
+            record_check_outcome(self.monitor.pk, uuid.uuid4(), bad(), checked_at=now + timedelta(seconds=i))
+            record_check_outcome(
+                self.monitor.pk, uuid.uuid4(), bad(), agent=self.frankfurt, checked_at=now + timedelta(seconds=i)
+            )
+        self.assertEqual(Monitor.objects.get(pk=self.monitor.pk).current_state, "DOWN")
+        # Frankfurt recovers first; the built-in checker's latest result is still a 502.
+        record_check_outcome(self.monitor.pk, uuid.uuid4(), ok(140), agent=self.frankfurt, checked_at=now + timedelta(seconds=5))
+        incident = Incident.objects.get()
+        self.assertEqual((incident.recovered_from, incident.recovery_status_code, incident.recovery_response_time_ms), ("Frankfurt", 200, 140))
+        send_notification_event.run(NotificationEvent.objects.get(event_type="RECOVERY").pk)
+        body = mail.outbox[0].body
+        self.assertIn("HTTP status: 200", body)
+        self.assertIn("Response time: 140 ms", body)
+        self.assertIn("Seen from: Frankfurt", body)
+        self.assertNotIn("502", body)
+
+    def test_down_email_uses_the_confirming_check(self):
+        now = timezone.now()
+        record_check_outcome(self.monitor.pk, uuid.uuid4(), CheckOutcome(False, None, 10000, "TIMEOUT", "Request exceeded 10 seconds"), checked_at=now)
+        record_check_outcome(self.monitor.pk, uuid.uuid4(), CheckOutcome(False, None, 10000, "TIMEOUT", "Request exceeded 10 seconds"), checked_at=now)
+        self.assertEqual(Incident.objects.get().last_response_time_ms, 10000)
+
+    def test_duplicate_racing_the_original_is_reported_as_duplicate(self):
+        from unittest.mock import patch
+
+        from monitoring.services import state_machine
+
+        check_id = uuid.uuid4()
+        real_duplicate = state_machine._duplicate
+        calls = []
+
+        def racing_duplicate(execution_id):
+            calls.append(execution_id)
+            if len(calls) == 1:
+                # The original request commits between our first check and the lock.
+                CheckResult.objects.create(execution_id=execution_id, monitor=self.monitor, agent=self.frankfurt, success=False)
+                return None
+            return real_duplicate(execution_id)
+
+        with patch.object(state_machine, "_duplicate", side_effect=racing_duplicate):
+            update = record_check_outcome(self.monitor.pk, check_id, bad(), agent=self.frankfurt)
+        self.assertTrue(update.duplicate)
+        self.assertEqual(CheckResult.objects.filter(execution_id=check_id).count(), 1)

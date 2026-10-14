@@ -193,7 +193,7 @@ JSON paths are dot-separated; numeric segments index lists (`items.0.state`). St
 
 A failed content check is recorded as `CONTENT_ERROR` (e.g. `JSON field checks.database is "error", expected "ok"`) and goes through the normal failure threshold, incident, DOWN and RECOVERY flow. HTTP errors are reported first, and content is checked on the final page after redirects.
 
-The body is only downloaded for monitors that configure a content check, and only up to `CONTENT_CHECK_MAX_BYTES` (default 131072, i.e. 128 KB), decompressed and decoded with the response's charset. Response times are still measured to the arrival of the response headers, so enabling a content check does not change the charts or slow alerts. A JSON response larger than the cap fails with a clear message rather than being parsed partially.
+The body is only downloaded for monitors that configure a content check, and only up to `CONTENT_CHECK_MAX_BYTES` (default 131072, i.e. 128 KB), decompressed and decoded with the response's charset. Text after that point is not searched, for "must contain" and "must not contain" alike, so choose words near the top of the page. Decompression is bounded by the same limit, so a small, highly compressed response cannot use more memory than that, and the monitor's timeout covers the whole check, including redirects and reading the body. Response times are still measured to the arrival of the response headers, so enabling a content check does not change the charts or slow alerts. A JSON response larger than the cap fails with a clear message rather than being parsed partially.
 
 ## Remote agents (multiple check locations)
 
@@ -259,7 +259,9 @@ Use TLS or SSL, never both. Alert recipients may be comma-separated. An email de
 
 ## URL safety and private targets
 
-Only `http://` and `https://` URLs without embedded credentials are accepted. Before each request and each redirect, DNS answers are checked. Private RFC1918, loopback, link-local (including common cloud metadata endpoints), multicast, unspecified, and reserved addresses are rejected by default. TLS verification remains enabled.
+Only `http://` and `https://` URLs without embedded credentials are accepted. Before each request and each redirect, DNS answers are checked. Every address that is not publicly routable is rejected by default: private RFC1918, loopback, link-local (including common cloud metadata endpoints), multicast, unspecified, reserved, documentation and benchmarking ranges, and the shared address space `100.64.0.0/10` (carrier-grade NAT, some metadata endpoints such as `100.100.100.200`, and **Tailscale addresses**). Agents apply the same rules. TLS verification remains enabled.
+
+To monitor services by their Tailscale address or `*.ts.net` name, set `ALLOW_PRIVATE_TARGETS=true`; otherwise those checks fail with "resolves to a private, local, or reserved address".
 
 For a trusted internal network, `ALLOW_PRIVATE_TARGETS=true` allows private targets. This deliberately expands SSRF reach: any authenticated administrator can then make workers connect to internal HTTP services. Keep administrator access tightly controlled and use host/firewall egress restrictions as a second layer.
 

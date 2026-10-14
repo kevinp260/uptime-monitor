@@ -94,17 +94,13 @@ def _advance_location(status, outcome, checked_at, monitor):
     status.save()
 
 
-def _voting_locations(monitor, reporter, now):
-    """Locations whose latest result is recent enough to count, always including the reporter."""
-    statuses = [
+def _voting_locations(monitor, now):
+    """Enabled locations whose latest result is recent enough to describe the present."""
+    return [
         s
         for s in LocationStatus.objects.select_related("agent").filter(monitor=monitor)
-        if (s.agent_id is None or s.agent.enabled)
+        if (s.agent_id is None or s.agent.enabled) and s.is_fresh(now, monitor)
     ]
-    voters = [s for s in statuses if s.pk == reporter.pk or s.is_fresh(now, monitor)]
-    if all(s.pk != reporter.pk for s in voters):
-        voters.append(reporter)
-    return voters
 
 
 def _incident_from_failure(monitor, outcome, checked_at, down_locations, reporter):
@@ -125,6 +121,7 @@ def _incident_from_failure(monitor, outcome, checked_at, down_locations, reporte
         last_error_type=outcome.error_type,
         last_error_message=outcome.error_message,
         last_status_code=outcome.status_code,
+        last_response_time_ms=outcome.response_time_ms,
         failure_count=reporter.consecutive_failures,
         detected_from=", ".join(names)[:500],
     )
@@ -140,21 +137,32 @@ def _mirror_primary(monitor, status, outcome):
     monitor.failure_streak_started_at = status.failure_streak_started_at
 
 
+def _duplicate(execution_id):
+    existing = CheckResult.objects.select_related("monitor").filter(execution_id=execution_id).first()
+    if existing is None:
+        return None
+    return StateUpdate(
+        check_result_id=existing.pk,
+        previous_state=existing.monitor.current_state,
+        current_state=existing.monitor.current_state,
+        duplicate=True,
+    )
+
+
 @transaction.atomic
 def record_check_outcome(monitor_id, execution_id, outcome, *, checked_at=None, agent=None):
     """Store one check from one location and update monitor state, incidents and alerts."""
     checked_at = checked_at or timezone.now()
-    existing = CheckResult.objects.filter(execution_id=execution_id).first()
-    if existing:
-        return StateUpdate(
-            check_result_id=existing.pk,
-            previous_state=existing.monitor.current_state,
-            current_state=existing.monitor.current_state,
-            duplicate=True,
-        )
+    duplicate = _duplicate(execution_id)
+    if duplicate:
+        return duplicate
 
     # Locking the monitor row serialises every location's updates for this monitor.
     monitor = Monitor.objects.select_for_update().get(pk=monitor_id)
+    # Check again under the lock: a retried agent batch can race the original request.
+    duplicate = _duplicate(execution_id)
+    if duplicate:
+        return duplicate
     previous_state = monitor.current_state
     check_result = CheckResult.objects.create(
         execution_id=execution_id,
@@ -176,7 +184,13 @@ def record_check_outcome(monitor_id, execution_id, outcome, *, checked_at=None, 
         return StateUpdate(check_result.pk, previous_state, previous_state, applied=False)
 
     _advance_location(reporter, outcome, checked_at, monitor)
-    voters = _voting_locations(monitor, reporter, timezone.now())
+    now = timezone.now()
+    if agent is not None and not reporter.is_fresh(now, monitor):
+        # A result replayed by an agent that was offline: it updates that location's
+        # history and counters, but says nothing about the present, so it neither
+        # votes nor changes the monitor's state. The agent's next live result will.
+        return StateUpdate(check_result.pk, previous_state, previous_state, applied=False)
+    voters = _voting_locations(monitor, now)
     down_locations = [s for s in voters if s.state == Monitor.State.DOWN]
     majority_down = len(down_locations) >= majority(len(voters))
 
@@ -189,7 +203,20 @@ def record_check_outcome(monitor_id, execution_id, outcome, *, checked_at=None, 
             if incident:
                 incident.recovery_count = reporter.consecutive_successes
                 incident.resolved_at = checked_at
-                incident.save(update_fields=["recovery_count", "resolved_at"])
+                # Keep the observation that ended the outage: with several locations it
+                # may come from an agent while the built-in checker still sees an error.
+                incident.recovered_from = reporter.location_name[:100]
+                incident.recovery_status_code = outcome.status_code if outcome.success else None
+                incident.recovery_response_time_ms = outcome.response_time_ms if outcome.success else None
+                incident.save(
+                    update_fields=[
+                        "recovery_count",
+                        "resolved_at",
+                        "recovered_from",
+                        "recovery_status_code",
+                        "recovery_response_time_ms",
+                    ]
+                )
                 event, _ = NotificationEvent.objects.get_or_create(
                     incident=incident,
                     event_type=NotificationEvent.EventType.RECOVERY,
@@ -204,6 +231,7 @@ def record_check_outcome(monitor_id, execution_id, outcome, *, checked_at=None, 
             incident.last_error_type = outcome.error_type
             incident.last_error_message = outcome.error_message
             incident.last_status_code = outcome.status_code
+            incident.last_response_time_ms = outcome.response_time_ms
             incident.save(
                 update_fields=[
                     "failure_count",
@@ -211,6 +239,7 @@ def record_check_outcome(monitor_id, execution_id, outcome, *, checked_at=None, 
                     "last_error_type",
                     "last_error_message",
                     "last_status_code",
+                    "last_response_time_ms",
                 ]
             )
     elif majority_down and not outcome.success:

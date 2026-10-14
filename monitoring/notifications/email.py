@@ -23,6 +23,15 @@ def _duration_text(duration):
     return f"approximately {hours:g} hours"
 
 
+def _first_set(*values):
+    """The first value that is not None (incident data first, then the monitor's)."""
+    return next((v for v in values if v is not None), None)
+
+
+def _ms_line(label, value):
+    return f"{label}: {value} ms" if value is not None else f"{label}: unavailable"
+
+
 class EmailNotificationProvider(NotificationProvider):
     def _send(self, subject, message):
         if not settings.EMAIL_ENABLED:
@@ -58,7 +67,7 @@ class EmailNotificationProvider(NotificationProvider):
                 f"First failed check: {_format_time(incident.started_at)}",
                 f"Confirmed failures: {incident.failure_count}",
                 *([f"Failing from: {incident.detected_from}"] if "," in incident.detected_from else []),
-                f"Last response time: {monitor.last_response_time_ms} ms" if monitor.last_response_time_ms is not None else "Last response time: unavailable",
+                _ms_line("Last response time", _first_set(incident.last_response_time_ms, monitor.last_response_time_ms)),
                 "",
                 f"Incident ID: {incident.pk}",
             ]
@@ -76,8 +85,9 @@ class EmailNotificationProvider(NotificationProvider):
                 "Status: UP",
                 f"Recovered: {_format_time(recovered_at)}",
                 f"Downtime: {_duration_text(recovered_at - incident.started_at)}",
-                f"HTTP status: {monitor.last_status_code or 'unavailable'}",
-                f"Response time: {monitor.last_response_time_ms} ms" if monitor.last_response_time_ms is not None else "Response time: unavailable",
+                f"HTTP status: {_first_set(incident.recovery_status_code, monitor.last_status_code) or 'unavailable'}",
+                _ms_line("Response time", _first_set(incident.recovery_response_time_ms, monitor.last_response_time_ms)),
+                *([f"Seen from: {incident.recovered_from}"] if "," in incident.detected_from and incident.recovered_from else []),
                 "",
                 f"Incident ID: {incident.pk}",
             ]

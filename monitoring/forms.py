@@ -48,7 +48,7 @@ class MonitorForm(forms.ModelForm):
             "expected_status_max": "Highest accepted final HTTP status.",
             "slow_threshold_ms": "Optional. Blank = automatic, based on this site's usual 7-day speed.",
             "keyword_present": "Fail the check if the page does not contain this text. Not case-sensitive.",
-            "keyword_absent": "Fail the check if the page contains this text, e.g. Maintenance. Not case-sensitive.",
+            "keyword_absent": "Fail the check if the page contains this text, e.g. Maintenance. Not case-sensitive. Only the start of the page is searched (see above).",
             "json_path": "Dot-separated field in a JSON response, e.g. status, checks.database or items.0.state.",
             "json_expected": "Value the field must equal, e.g. ok, true or 200. Blank = the field must exist and not be null.",
         }
@@ -63,6 +63,8 @@ class MonitorForm(forms.ModelForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._was_enabled = bool(self.instance.pk and self.instance.enabled)
+        self._previous_url = self.instance.url if self.instance.pk else None
+        self._previous_slow_alerts = bool(self.instance.pk and self.instance.slow_alerts_enabled)
         for field in self.fields.values():
             if not isinstance(field.widget, forms.CheckboxInput):
                 field.widget.attrs.setdefault("class", "field-control")
@@ -102,4 +104,12 @@ class MonitorForm(forms.ModelForm):
         if commit:
             monitor.save()
             self.save_m2m()
+            if self._previous_url is not None:
+                from monitoring.services.health_warnings import apply_settings_change
+
+                apply_settings_change(
+                    monitor,
+                    url_changed=monitor.url != self._previous_url,
+                    previous_slow_alerts_enabled=self._previous_slow_alerts,
+                )
         return monitor
