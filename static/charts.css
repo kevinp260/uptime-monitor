@@ -185,3 +185,13 @@ nav.range-tabs { display: inline-flex; gap: 0; border: 1px solid #364354; border
 }
 
 .button { white-space: nowrap; }
+
+/* Content-check settings */
+.content-intro { margin: 0 0 14px; line-height: 1.5; }
+.content-config { border-top: 1px solid var(--line); padding-top: 14px; }
+.content-config dd { overflow-wrap: anywhere; }
+
+/* Values inside metric cards: monitoring.css styles every `.metric span` as a small grey label. */
+.metric strong span { display: inline; font-size: inherit; margin: 0; color: inherit; }
+.metric strong .text-down { color: var(--red); }
+.metric strong .text-warning { color: var(--amber); }

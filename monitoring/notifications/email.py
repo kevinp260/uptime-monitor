@@ -40,7 +40,12 @@ class EmailNotificationProvider(NotificationProvider):
     def send_down_alert(self, incident):
         monitor = incident.monitor
         cause = incident.last_error_message or incident.initial_error_message or "Health check failed"
-        status_label = f"HTTP {incident.last_status_code}" if incident.last_status_code else incident.last_error_type
+        if incident.last_error_type == "CONTENT_ERROR":
+            status_label = "content check failed"
+        elif incident.last_status_code:
+            status_label = f"HTTP {incident.last_status_code}"
+        else:
+            status_label = incident.last_error_type
         subject = f"[DOWN] {monitor.name}" + (f" — {status_label}" if status_label else "")
         body = "\n".join(
             [

@@ -25,6 +25,7 @@ If the monitored VPS loses power, networking, or its reverse proxy, the monitor 
 - Visual dashboard: hourly uptime strips and response-time sparklines per monitor, a response-time gauge, a 24h/7d/30d response-time chart (median and 95th percentile, failed checks, outages, slow-alert line) and 90 daily uptime bars, all rendered server-side as SVG
 - TLS certificate expiry tracking with one warning before expiry and one notice after renewal
 - Slow-response warnings when a site stays much slower than its own usual speed, without marking it DOWN
+- Optional content checks per monitor: text the page must or must not contain, and a JSON field that must equal an expected value
 - SSRF protection that rejects private, loopback, link-local, multicast, and reserved targets by default
 - Celery Beat scheduling, separate Celery check jobs, Redis broker, and PostgreSQL persistence
 - Ninety-day check-result retention by default; incident history is retained
@@ -151,6 +152,7 @@ The dashboard is private and requires a password plus a verified TOTP device. Th
 - accepted final HTTP status range (default `200–399`)
 - redirect following
 - slow-response alerts on/off and an optional fixed threshold in milliseconds
+- optional content checks (see below)
 
 The detail page provides **Check now**, edit, enable/disable, permanent deletion, recent checks, recent incidents, streak counters, and configuration. Permanent deletion cascades to history and requires a confirmation page; disabling preserves history.
 
@@ -175,6 +177,22 @@ With the default failure threshold of 2:
 ```
 
 The task stores every actual result. Application exceptions before a real outcome are logged as internal failures and do not change the target's state. An execution UUID makes redelivered check jobs idempotent.
+
+## Content checks
+
+A status code alone misses many real failures: a framework error page served with `200`, a hosting "maintenance" or "suspended" page, a blank page after a bad deploy, or a health endpoint that answers `200` with `{"status": "degraded"}`. Each monitor can optionally require:
+
+| Setting | Fails the check when | Example |
+|---|---|---|
+| Page must contain | the text is missing (not case-sensitive) | `Sign in` |
+| Page must not contain | the text is present (not case-sensitive) | `Maintenance` |
+| JSON field + expected value | the field is missing, or not equal to the value | `checks.database` = `ok` |
+
+JSON paths are dot-separated; numeric segments index lists (`items.0.state`). Strings compare exactly; `true`/`false`/`null` ignore case; numbers compare numerically (`200` matches `200.0`). With an empty expected value the field just has to exist and not be `null`.
+
+A failed content check is recorded as `CONTENT_ERROR` (e.g. `JSON field checks.database is "error", expected "ok"`) and goes through the normal failure threshold, incident, DOWN and RECOVERY flow. HTTP errors are reported first, and content is checked on the final page after redirects.
+
+The body is only downloaded for monitors that configure a content check, and only up to `CONTENT_CHECK_MAX_BYTES` (default 131072, i.e. 128 KB), decompressed and decoded with the response's charset. Response times are still measured to the arrival of the response headers, so enabling a content check does not change the charts or slow alerts. A JSON response larger than the cap fails with a clear message rather than being parsed partially.
 
 ## Warnings: expiring certificates and slow responses
 
@@ -328,7 +346,7 @@ UPTIME_ENV_FILE=.env.example docker compose --env-file .env.example config --qui
 docker compose build
 ```
 
-The suite covers healthy checks, temporary and confirmed failures, continued outages, recovery thresholds, 404/500/502/503/504, timeout/DNS/connection/TLS errors, redirects, private-address rejection, disabled scheduling, persistent execution claims, alert idempotency/failure/fallback, certificate expiry and renewal, slow-response baselines and hysteresis, chart aggregation and SVG output, OTP-gated routes, CSRF-protected push registration, expired push subscriptions, health, and monitor registration.
+The suite covers healthy checks, temporary and confirmed failures, continued outages, recovery thresholds, 404/500/502/503/504, timeout/DNS/connection/TLS errors, redirects, private-address rejection, disabled scheduling, persistent execution claims, alert idempotency/failure/fallback, certificate expiry and renewal, slow-response baselines and hysteresis, keyword and JSON content checks, chart aggregation and SVG output, OTP-gated routes, CSRF-protected push registration, expired push subscriptions, health, and monitor registration.
 
 ## Troubleshooting
 
