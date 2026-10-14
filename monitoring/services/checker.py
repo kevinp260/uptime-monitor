@@ -6,9 +6,11 @@ from datetime import UTC, datetime
 from urllib.parse import urljoin, urlsplit
 
 import httpx
+from django.conf import settings
 
 from monitoring.models import CheckResult
 
+from .content_checks import evaluate_content, has_content_checks
 from .url_safety import UnsafeTargetError, validate_target_url
 
 
@@ -74,9 +76,29 @@ def _certificate_expiry(response):
         return None
 
 
+def _read_capped(response, max_bytes):
+    """Read at most ``max_bytes`` of the decoded body. Returns (bytes, truncated)."""
+    chunks = []
+    size = 0
+    for chunk in response.iter_bytes():
+        remaining = max_bytes - size
+        if len(chunk) > remaining:
+            chunks.append(chunk[:remaining])
+            return b"".join(chunks), True
+        chunks.append(chunk)
+        size += len(chunk)
+    return b"".join(chunks), False
+
+
 def check_http_monitor(monitor):
-    """Fetch response headers only and return a normalized, traceback-free outcome."""
+    """Fetch response headers (and, only for content checks, a capped body prefix).
+
+    Returns a normalized, traceback-free outcome. Response time is always the time to
+    the final response's headers, so enabling a content check does not change it.
+    """
     started = time.monotonic()
+    wants_content = has_content_checks(monitor)
+    max_bytes = getattr(settings, "CONTENT_CHECK_MAX_BYTES", 131072)
     current_url = monitor.url
     tls_expires_at = None
     tls_host = ""
@@ -94,6 +116,15 @@ def check_http_monitor(monitor):
                     if expires and (tls_expires_at is None or expires < tls_expires_at):
                         tls_expires_at = expires
                         tls_host = (urlsplit(final_url).hostname or "")[:253]
+                    headers_ms = _elapsed_ms(started)
+                    is_redirect = monitor.follow_redirects and status_code in REDIRECT_STATUSES and location
+                    status_ok = monitor.expected_status_min <= status_code <= monitor.expected_status_max
+                    content = None
+                    if wants_content and status_ok and not is_redirect:
+                        body, truncated = _read_capped(response, max_bytes)
+                        content = evaluate_content(
+                            monitor, body, truncated=truncated, max_bytes=max_bytes, encoding=response.encoding
+                        )
 
                 if monitor.follow_redirects and status_code in REDIRECT_STATUSES and location:
                     if redirect_count == MAX_REDIRECTS:
@@ -107,8 +138,17 @@ def check_http_monitor(monitor):
                     current_url = urljoin(final_url, location)
                     continue
 
-                elapsed = _elapsed_ms(started)
-                if monitor.expected_status_min <= status_code <= monitor.expected_status_max:
+                elapsed = headers_ms
+                if status_ok and content is not None and not content.ok:
+                    return CheckOutcome(
+                        success=False,
+                        status_code=status_code,
+                        response_time_ms=elapsed,
+                        error_type=CheckResult.ErrorType.CONTENT_ERROR,
+                        error_message=content.message[:1000],
+                        final_url=final_url,
+                    )
+                if status_ok:
                     return CheckOutcome(
                         success=True,
                         status_code=status_code,

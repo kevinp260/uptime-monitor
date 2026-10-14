@@ -45,6 +45,11 @@ class Monitor(models.Model):
         validators=[MinValueValidator(50), MaxValueValidator(120000)],
         help_text="Leave blank to derive the threshold from this monitor's own 7-day response times.",
     )
+    # Optional content checks. The body is only downloaded (and capped) when one is set.
+    keyword_present = models.CharField(max_length=200, blank=True)
+    keyword_absent = models.CharField(max_length=200, blank=True)
+    json_path = models.CharField(max_length=200, blank=True)
+    json_expected = models.CharField(max_length=200, blank=True)
 
     last_checked_at = models.DateTimeField(null=True, blank=True)
     next_check_at = models.DateTimeField(null=True, blank=True, db_index=True)
@@ -87,10 +92,23 @@ class Monitor(models.Model):
             raise ValidationError({"url": str(exc)}) from exc
         if self.expected_status_min > self.expected_status_max:
             raise ValidationError({"expected_status_max": "Must be at least the minimum status."})
+        from monitoring.services.content_checks import parse_json_path
+
+        if self.json_path.strip():
+            try:
+                parse_json_path(self.json_path)
+            except ValueError as exc:
+                raise ValidationError({"json_path": str(exc)}) from exc
+        elif self.json_expected.strip():
+            raise ValidationError({"json_path": "Enter the JSON field to compare with the expected value."})
 
     @property
     def display_state(self):
         return self.current_state if self.enabled else "DISABLED"
+
+    @property
+    def has_content_checks(self):
+        return bool(self.keyword_present.strip() or self.keyword_absent.strip() or self.json_path.strip())
 
 
 class CheckResult(models.Model):
@@ -101,6 +119,7 @@ class CheckResult(models.Model):
         CONNECTION_ERROR = "CONNECTION_ERROR", "Connection error"
         TLS_ERROR = "TLS_ERROR", "TLS error"
         INVALID_URL = "INVALID_URL", "Invalid URL"
+        CONTENT_ERROR = "CONTENT_ERROR", "Content check failed"
         UNKNOWN_ERROR = "UNKNOWN_ERROR", "Unknown error"
 
     execution_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
