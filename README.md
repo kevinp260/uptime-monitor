@@ -195,6 +195,8 @@ A failed content check is recorded as `CONTENT_ERROR` (e.g. `JSON field checks.d
 
 The body is only downloaded for monitors that configure a content check, and only up to `CONTENT_CHECK_MAX_BYTES` (default 131072, i.e. 128 KB), decompressed and decoded with the response's charset. Text after that point is not searched, for "must contain" and "must not contain" alike, so choose words near the top of the page. Decompression is bounded by the same limit, so a small, highly compressed response cannot use more memory than that, and the monitor's timeout covers the whole check, including redirects and reading the body. Response times are still measured to the arrival of the response headers, so enabling a content check does not change the charts or slow alerts. A JSON response larger than the cap fails with a clear message rather than being parsed partially.
 
+Pages are read as the server sends them; JavaScript is not run. A single-page app (React, Vue, Angular, etc. without server-side rendering) sends an almost empty HTML shell and draws its text in the browser, so words such as "Sign in" are not in what the monitor downloads. For those sites, use text that is in the page source (view it with Ctrl+U; the `<title>` is a good choice), or better, add a monitor for the app's API with a JSON check. When "must contain" fails on a page that looks like such a shell (scripts present, under 200 characters of visible text), the error message says so.
+
 ## Remote agents (multiple check locations)
 
 The built-in Celery checker runs on the monitoring server. Agents add more locations: each is a small Go program on another machine that fetches the monitor list from this server, checks every monitor on its own schedule, and posts the results back.
