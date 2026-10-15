@@ -44,6 +44,9 @@ Phone/browser -> Tailscale HTTPS -> 127.0.0.1:8080 Nginx -> Gunicorn -> PostgreS
 Celery Beat -> due dispatcher -> Redis -> Celery worker -> target URLs
                                                  |
                            state/incident/outbox -> Web Push -> email fallback
+
+Go agents on other servers (optional, over Tailscale)
+  -> fetch the monitor list, check target URLs, post results -> same state machine
 ```
 
 Beat asks for due monitors every 60 seconds. The dispatcher atomically advances each monitor's persisted `next_check_at` and enqueues one task per monitor. A database-backed, expiring execution claim prevents overlapping requests for the same monitor. The state machine writes the check result, counters, incident, and notification event in one transaction. SMTP happens afterward, never inside the monitor transaction.
@@ -328,6 +331,8 @@ docker compose ps
 ```
 
 Watch web and worker logs through at least one successful dispatcher cycle. Do not blindly prune the PostgreSQL volume.
+
+Remote agents are updated separately and only when a new "Uptime agent" release is published. A server update never requires one. See [`agent/README.md`](agent/README.md#upgrading) for upgrading an agent, and its "Shipping an agent change" section for how a code change becomes a release.
 
 ## Backups and restore
 
