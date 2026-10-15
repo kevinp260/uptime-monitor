@@ -1,3 +1,4 @@
+import logging
 import socket
 import ssl
 import time
@@ -14,6 +15,8 @@ from monitoring.models import CheckResult
 from .content_checks import ContentResult, evaluate_content, has_content_checks
 from .url_safety import UnsafeTargetError, validate_target_url
 
+
+logger = logging.getLogger(__name__)
 
 USER_AGENT = "SelfHostedUptimeMonitor/1.0"
 REDIRECT_STATUSES = {301, 302, 303, 307, 308}
@@ -147,14 +150,48 @@ def _read_capped(response, max_bytes, deadline):
     return bytes(body), False
 
 
+DNS_NOT_FOUND = "Host could not be resolved: name not found"
+DNS_NO_ANSWER = "Host could not be resolved: no answer from the DNS server"
+# A lookup the DNS server did not answer is tried once more after this pause, if the
+# monitor's timeout leaves room. A name that does not exist is never retried.
+DNS_RETRY_DELAY_SECONDS = 1.0
+_NAME_NOT_FOUND_ERRNOS = {socket.EAI_NONAME} | ({socket.EAI_NODATA} if hasattr(socket, "EAI_NODATA") else set())
+
+
+def _dns_message(exc):
+    """Which kind of lookup failure: the name does not exist, or the server did not answer."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, socket.gaierror):
+            return DNS_NOT_FOUND if exc.errno in _NAME_NOT_FOUND_ERRNOS else DNS_NO_ANSWER
+        exc = exc.__cause__ or exc.__context__
+    return DNS_NO_ANSWER
+
+
 def check_http_monitor(monitor):
     """Fetch response headers (and, only for content checks, a capped body prefix).
 
     Returns a normalized, traceback-free outcome. Response time is always the time to
     the final response's headers, so enabling a content check does not change it.
+    The monitor's timeout covers the whole check, including one retry of a DNS lookup
+    that got no answer.
     """
+    deadline = time.monotonic() + float(monitor.timeout_seconds)
+    outcome = _check_once(monitor, deadline)
+    if (
+        outcome.error_type == CheckResult.ErrorType.DNS_ERROR
+        and outcome.error_message == DNS_NO_ANSWER
+        and deadline - time.monotonic() > DNS_RETRY_DELAY_SECONDS + 1
+    ):
+        logger.info("dns lookup got no answer, retrying monitor_id=%s", getattr(monitor, "pk", None))
+        time.sleep(DNS_RETRY_DELAY_SECONDS)
+        outcome = _check_once(monitor, deadline)
+    return outcome
+
+
+def _check_once(monitor, deadline):
     started = time.monotonic()
-    deadline = started + float(monitor.timeout_seconds)
     wants_content = has_content_checks(monitor)
     max_bytes = getattr(settings, "CONTENT_CHECK_MAX_BYTES", 131072)
     current_url = monitor.url
@@ -245,8 +282,8 @@ def check_http_monitor(monitor):
             f"Request exceeded {monitor.timeout_seconds} seconds",
             final_url=current_url,
         )
-    except socket.gaierror:
-        return _failure(started, CheckResult.ErrorType.DNS_ERROR, "Host could not be resolved", final_url=current_url)
+    except socket.gaierror as exc:
+        return _failure(started, CheckResult.ErrorType.DNS_ERROR, _dns_message(exc), final_url=current_url)
     except (httpx.ConnectError, httpx.ProxyError) as exc:
         if _caused_by(exc, ssl.SSLError) or "certificate" in str(exc).lower() or "ssl" in str(exc).lower():
             return _failure(
@@ -255,8 +292,12 @@ def check_http_monitor(monitor):
                 "TLS certificate or handshake validation failed",
                 final_url=current_url,
             )
-        if _caused_by(exc, socket.gaierror) or "name or service" in str(exc).lower():
-            return _failure(started, CheckResult.ErrorType.DNS_ERROR, "Host could not be resolved", final_url=current_url)
+        if _caused_by(exc, socket.gaierror):
+            return _failure(started, CheckResult.ErrorType.DNS_ERROR, _dns_message(exc), final_url=current_url)
+        if "name or service" in str(exc).lower():
+            return _failure(started, CheckResult.ErrorType.DNS_ERROR, DNS_NOT_FOUND, final_url=current_url)
+        if "name resolution" in str(exc).lower():
+            return _failure(started, CheckResult.ErrorType.DNS_ERROR, DNS_NO_ANSWER, final_url=current_url)
         return _failure(started, CheckResult.ErrorType.CONNECTION_ERROR, "Connection failed", final_url=current_url)
     except httpx.HTTPError as exc:
         return _failure(started, CheckResult.ErrorType.UNKNOWN_ERROR, f"HTTP client error: {exc}", final_url=current_url)
