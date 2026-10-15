@@ -6,7 +6,7 @@ import httpx
 from django.test import SimpleTestCase, override_settings
 
 from monitoring.models import CheckResult
-from monitoring.services.checker import check_http_monitor
+from monitoring.services.checker import DNS_NO_ANSWER, DNS_NOT_FOUND, check_http_monitor
 
 
 class StubMonitor:
@@ -112,7 +112,9 @@ class CheckerTests(SimpleTestCase):
 
     def test_dns_failure_is_normalized(self):
         monitor = StubMonitor()
-        with patch("monitoring.services.url_safety.socket.getaddrinfo", side_effect=socket.gaierror()):
+        with patch("monitoring.services.url_safety.socket.getaddrinfo", side_effect=socket.gaierror()), patch(
+            "monitoring.services.checker.time.sleep"
+        ):
             outcome = check_http_monitor(monitor)
         self.assertEqual(outcome.error_type, CheckResult.ErrorType.DNS_ERROR)
 
@@ -132,3 +134,61 @@ class CheckerTests(SimpleTestCase):
 
         outcome = self.check_with_handler(handler)
         self.assertEqual(outcome.error_type, CheckResult.ErrorType.TLS_ERROR)
+
+
+REAL_CLIENT = httpx.Client
+NO_ANSWER = socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")
+NOT_FOUND = socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+
+class DnsFailureTests(SimpleTestCase):
+    """A lookup the DNS server did not answer is retried once; a name that does not exist is not."""
+
+    def run_check(self, lookups, monitor=None, handler=None):
+        transport = httpx.MockTransport(handler or (lambda request: httpx.Response(200, request=request)))
+        # Each attempt opens (and closes) its own client.
+        with patch("monitoring.services.checker.httpx.Client", side_effect=lambda **_: REAL_CLIENT(transport=transport)), patch(
+            "monitoring.services.url_safety.socket.getaddrinfo", side_effect=lookups
+        ) as getaddrinfo, patch("monitoring.services.checker.time.sleep") as sleep:
+            outcome = check_http_monitor(monitor or StubMonitor())
+        return outcome, getaddrinfo.call_count, sleep.call_count
+
+    def test_name_not_found_fails_at_once(self):
+        outcome, lookups, sleeps = self.run_check([NOT_FOUND])
+        self.assertEqual(outcome.error_type, CheckResult.ErrorType.DNS_ERROR)
+        self.assertEqual(outcome.error_message, DNS_NOT_FOUND)
+        self.assertEqual((lookups, sleeps), (1, 0))
+
+    def test_unanswered_lookup_is_retried_and_can_succeed(self):
+        outcome, lookups, sleeps = self.run_check([NO_ANSWER, PUBLIC_DNS])
+        self.assertTrue(outcome.success)
+        self.assertEqual((lookups, sleeps), (2, 1))
+
+    def test_unanswered_twice_fails_with_a_clear_message(self):
+        outcome, lookups, sleeps = self.run_check([NO_ANSWER, NO_ANSWER])
+        self.assertEqual(outcome.error_type, CheckResult.ErrorType.DNS_ERROR)
+        self.assertEqual(outcome.error_message, DNS_NO_ANSWER)
+        self.assertEqual((lookups, sleeps), (2, 1))
+
+    def test_no_retry_when_the_timeout_leaves_no_room(self):
+        monitor = StubMonitor()
+        monitor.timeout_seconds = 2
+        outcome, lookups, sleeps = self.run_check([NO_ANSWER, PUBLIC_DNS], monitor=monitor)
+        self.assertEqual(outcome.error_message, DNS_NO_ANSWER)
+        self.assertEqual((lookups, sleeps), (1, 0))
+
+    @override_settings(ALLOW_PRIVATE_TARGETS=True)
+    def test_lookup_failure_inside_the_http_client_is_classified_too(self):
+        def handler(request):
+            raise httpx.ConnectError("[Errno -3] Temporary failure in name resolution", request=request) from NO_ANSWER
+
+        outcome, _, sleeps = self.run_check([], handler=handler)
+        self.assertEqual(outcome.error_message, DNS_NO_ANSWER)
+        self.assertEqual(sleeps, 1)
+
+        def handler_not_found(request):
+            raise httpx.ConnectError("[Errno -2] Name or service not known", request=request) from NOT_FOUND
+
+        outcome, _, sleeps = self.run_check([], handler=handler_not_found)
+        self.assertEqual(outcome.error_message, DNS_NOT_FOUND)
+        self.assertEqual(sleeps, 0)

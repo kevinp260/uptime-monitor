@@ -48,7 +48,29 @@ var redirectStatuses = map[int]bool{301: true, 302: true, 303: true, 307: true, 
 //   - ResponseTimeMS is the time until the final response's headers arrived.
 //   - TLSExpiresAt is the soonest certificate expiry seen on any HTTPS hop, and
 //     TLSHost that hop's hostname. Both are reported on success only.
+//   - A DNS lookup that got no answer is tried once more after DNSRetryDelay, if the
+//     timeout leaves room; a name that does not exist is not retried.
 func Check(ctx context.Context, client *http.Client, m api.Monitor, opts Options) api.Result {
+	ctx, cancel := context.WithTimeout(ctx, m.Timeout())
+	defer cancel()
+	result := checkOnce(ctx, client, m, opts)
+	if result.ErrorType == DNSError && result.ErrorMessage == DNSNoAnswerMessage {
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) > DNSRetryDelay+time.Second {
+			select {
+			case <-time.After(DNSRetryDelay):
+				result = checkOnce(ctx, client, m, opts)
+			case <-ctx.Done():
+			}
+		}
+	}
+	return result
+}
+
+// DNSRetryDelay is the pause before retrying a DNS lookup that got no answer.
+var DNSRetryDelay = time.Second
+
+// checkOnce is one attempt; ctx already carries the monitor's time limit.
+func checkOnce(ctx context.Context, client *http.Client, m api.Monitor, opts Options) api.Result {
 	start := time.Now()
 	result := api.Result{CheckID: NewCheckID(), MonitorID: m.ID, CheckedAt: start.UTC(), FinalURL: m.URL}
 	fail := func(errorType, message string, statusCode *int) api.Result {
@@ -58,8 +80,6 @@ func Check(ctx context.Context, client *http.Client, m api.Monitor, opts Options
 		return result
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, m.Timeout())
-	defer cancel()
 	c := *client
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 

@@ -126,6 +126,7 @@ server and is picked up automatically within a minute of a change.
 | `server rejected the agent token (HTTP 401)` | The agent was disabled or given a new token. Enable it, or put the current token in `/etc/uptime-agent.env`. |
 | `checked_at is in the future` (rejected results) | This machine's clock is wrong. Turn on time sync: `sudo timedatectl set-ntp true`. |
 | `server rejected a result ... disabled` | A monitor was disabled a moment ago; harmless, it disappears on the next config refresh. |
+| `Host could not be resolved: no answer from the DNS server` | This machine's DNS server did not answer (already retried once). Occasional ones are harmless, since one location alone cannot cause an alert. If they are frequent, switch the server to a public DNS resolver such as 1.1.1.1 or 9.9.9.9 in its network settings. |
 | Every check fails with `Hostname resolves to a private ... address` | The site is on a private network. Allow private targets on the server (`ALLOW_PRIVATE_TARGETS=true`, see the main README) only if that is intended. |
 
 ## How it works
