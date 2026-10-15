@@ -22,7 +22,7 @@ from monitoring.forms import MonitorForm
 from monitoring.models import Agent, Incident, LocationStatus, Monitor, MonitorWarning, PushSubscription
 from monitoring.services import charts, stats
 from monitoring.services.health_warnings import close_warnings_quietly
-from monitoring.services.state_machine import majority
+from monitoring.services.state_machine import majority, stop_monitoring
 from monitoring.tasks import check_monitor, send_test_webpush
 
 
@@ -286,9 +286,12 @@ def monitor_toggle(request, pk):
     monitor.save(
         update_fields=["enabled", "next_check_at", "check_lock_until", "check_lock_token", "updated_at"]
     )
+    message = f"Monitor “{monitor.name}” {'enabled' if monitor.enabled else 'disabled'}."
     if not monitor.enabled:
         close_warnings_quietly(monitor)
-    messages.success(request, f"Monitor “{monitor.name}” {'enabled' if monitor.enabled else 'disabled'}.")
+        if stop_monitoring(monitor.pk):
+            message += " Its open incident was closed as “monitoring stopped”."
+    messages.success(request, message)
     return redirect(request.POST.get("next") or reverse("monitoring:monitor_detail", args=[monitor.pk]))
 
 
