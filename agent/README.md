@@ -61,6 +61,37 @@ nothing is exposed to the internet.
    root only), installs and starts the service, and shows its first log lines.
 5. **Check** the Agents page: the agent shows **ONLINE** within a minute, and each
    monitor page gets a **Locations** panel.
+6. **Delete the download folder** (`rm -rf ~/uptime-agent`). It is only the installer
+   package; the installer has copied everything the agent needs (see below).
+
+## What is installed where
+
+| Path on the agent server | What it is | Keep it? |
+|---|---|---|
+| `/usr/local/bin/uptime-agent` | The program | Managed by the installer |
+| `/etc/uptime-agent.env` | Settings: server address and the agent's token (root only) | **Yes.** Without it the agent cannot log in; you would need a new token from the Agents page |
+| `/etc/systemd/system/uptime-agent.service` | Keeps the agent running, starts it at boot, restarts it after a crash | Managed by the installer |
+| `journalctl -u uptime-agent` | Logs (systemd journal, no log files) | Rotated by the system |
+| The folder you downloaded | Installer package only, never used after installing | No, delete it |
+
+The agent stores nothing else on the machine: monitors and settings come from the
+server, and results are held in memory until they are sent. Every past version stays
+on the GitHub Releases page, so there is no need to keep old downloads for a rollback.
+
+## Upgrading
+
+Server updates never require an agent upgrade: the agent re-reads the monitor list
+every minute, and older agents keep working with newer servers. Upgrade when a new
+"Uptime agent" release appears on GitHub and you want what it changes (listed in the
+pull request that bumped the version).
+
+1. Download the new release files as in Install, step 3, and copy them to the server.
+2. On the server: `cd ~/uptime-agent && sudo sh install.sh`. Settings are kept, so it
+   does not ask for the token again; it replaces the program and restarts the service.
+3. Check: `uptime-agent -version` prints the new version, and the Agents page shows it.
+4. Delete the download folder.
+
+To go back to an older version, do the same with that version's release files.
 
 ## Day-to-day
 
@@ -68,7 +99,7 @@ nothing is exposed to the internet.
 |---|---|
 | Is it running? | Agents page shows ONLINE / OFFLINE, or `systemctl status uptime-agent` |
 | Logs | `journalctl -u uptime-agent -f` |
-| Upgrade | Download the new release files and run `sudo sh install.sh` again (settings are kept) |
+| Upgrade | See [Upgrading](#upgrading): new release files, `sudo sh install.sh`, delete the folder |
 | Restart / stop | `sudo systemctl restart uptime-agent` / `sudo systemctl stop uptime-agent` |
 | Pause it without touching the server | Agents page → **Disable**: its token is rejected and it no longer votes. The service retries every 30 seconds and resumes on its own after **Enable** |
 | Token leaked or server rebuilt | Agents page → **New token**, then on the server put it in `/etc/uptime-agent.env` and restart |
@@ -118,9 +149,12 @@ server and is picked up automatically within a minute of a change.
 Go 1.24+, standard library only. Run from this folder:
 
 ```bash
-go test -race ./...                 # 51 tests
+go test -race ./...
 go run ./cmd/uptime-agent -version
 ```
+
+No Go installed? Run the same commands in a container from this folder:
+`docker run --rm -v "$PWD":/src -w /src golang:1.24.7-alpine go test ./...`
 
 | Package | Responsibility |
 |---|---|
@@ -131,10 +165,35 @@ go run ./cmd/uptime-agent -version
 | `internal/scheduler` | When each monitor is due, result buffering, the concurrent runner |
 | `cmd/uptime-agent` | Wiring, config refresh, clean shutdown |
 
-**Releasing:** GitHub Actions (`.github/workflows/agent.yml`) tests every pull request
-that touches `agent/`. On `main`, when `Version` in `internal/version/version.go` is new,
-it builds the Linux binaries and publishes a release with the files listed under
-Install. To ship a change: bump the version in the same pull request.
+Two sets of shared test files keep the agent and the server in step; change them,
+and both sides, together:
+
+- `testdata/contract/`: the API's JSON format, checked by `internal/api` and
+  `monitoring/tests/test_agent_api.py`.
+- `testdata/pages/`: sample pages for the "JavaScript-rendered page" hint, checked by
+  `internal/content` and `monitoring/tests/test_content_checks.py`.
+
+Rules that decide whether a check passes (status range, redirects, error types,
+content checks, private-address blocking) exist in both Python and Go, so a check
+reads the same from every location. A change to one needs the same change to the other.
+
+### Shipping an agent change
+
+1. Change the code and tests, and bump `Version` in `internal/version/version.go`
+   (e.g. 1.0.1 → 1.0.2) **in the same pull request**. Without a new version nothing is
+   released.
+2. Open the pull request. GitHub Actions (`.github/workflows/agent.yml`) runs the tests
+   and builds the binaries. Its **release** step shows as *skipped* on pull requests;
+   that is expected, it only runs on `main`.
+3. Merge. A few minutes later the Releases page shows "Uptime agent X.Y.Z" with the
+   files listed under Install.
+4. If no release appears: open **Actions → Agent**, the run for the merge commit, and the
+   **release** job. A failure shows its reason on the run's summary page. Fix it, or for
+   a one-off GitHub glitch press **Re-run failed jobs**. **Run workflow** on the same page
+   starts a fresh run on `main`.
+5. Upgrade each agent server as described in [Upgrading](#upgrading).
+
+Changes that only touch the server (Django) do not need an agent release.
 
 A container image can also be built from `Dockerfile` (`docker build -t uptime-agent agent/`;
 run with `--network host` so it can use the host's Tailscale connection).
