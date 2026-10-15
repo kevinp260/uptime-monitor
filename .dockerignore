@@ -10,6 +10,6 @@ staticfiles
 .coverage
 .pytest_cache
 
-# The Go agent is built separately; keep only the API contract fixtures the Django tests read.
+# The Go agent is built separately; keep only the shared test fixtures (API contract, sample pages) the Django tests read.
 agent/*
 !agent/testdata

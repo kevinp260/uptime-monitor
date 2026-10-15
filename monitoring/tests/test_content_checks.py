@@ -2,9 +2,11 @@ import gzip
 import json
 import socket
 import uuid
+from pathlib import Path
 from unittest.mock import patch
 
 import httpx
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core import mail
 from django.test import SimpleTestCase, TestCase, override_settings
@@ -13,15 +15,20 @@ from django.urls import reverse
 from monitoring.models import CheckResult, Incident, Monitor, NotificationEvent
 from monitoring.services.checker import check_http_monitor
 from monitoring.services.content_checks import (
+    JS_SHELL_HINT,
     evaluate_content,
     json_lookup,
     json_value_matches,
+    looks_like_js_app,
     parse_json_path,
 )
 from monitoring.services.state_machine import record_check_outcome
 from monitoring.tasks import send_notification_event
 from monitoring.tests.factories import create_monitor, force_otp_login
 
+
+# Shared with agent/internal/content/content_test.go so both checkers agree.
+JS_APP_PAGES = json.loads((Path(settings.BASE_DIR) / "agent" / "testdata" / "pages" / "js_app.json").read_text())["pages"]
 
 PUBLIC_DNS = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
 
@@ -83,6 +90,30 @@ class EvaluateContentTests(SimpleTestCase):
     def test_missing_keyword_in_truncated_page_says_so(self):
         result = evaluate("x" * 100, truncated=True, max_bytes=2048, keyword_present="footer")
         self.assertIn("not found in the first 2 KB", result.message)
+
+    def test_javascript_app_pages_are_recognised(self):
+        for page in JS_APP_PAGES:
+            with self.subTest(page["name"]):
+                self.assertEqual(looks_like_js_app(page["html"]), page["js_app"])
+
+    def test_missing_keyword_on_javascript_app_explains_why(self):
+        shell = next(page["html"] for page in JS_APP_PAGES if page["name"] == "vite react shell")
+        result = evaluate(shell, keyword_present="Sign in")
+        self.assertFalse(result.ok)
+        self.assertEqual(result.message, f'Expected text "Sign in" not found. {JS_SHELL_HINT}')
+        # Text that is in the page source still matches.
+        self.assertTrue(evaluate(shell, keyword_present="Expenshare").ok)
+
+    def test_missing_keyword_on_server_rendered_page_has_no_hint(self):
+        for page in JS_APP_PAGES:
+            if not page["js_app"]:
+                with self.subTest(page["name"]):
+                    result = evaluate(page["html"], keyword_present="text that is nowhere")
+                    self.assertEqual(result.message, 'Expected text "text that is nowhere" not found')
+
+    def test_truncated_page_gets_no_javascript_hint(self):
+        result = evaluate('<div id="root"></div><script src="/a.js"></script>', truncated=True, max_bytes=2048, keyword_present="x")
+        self.assertEqual(result.message, 'Expected text "x" not found in the first 2 KB')
 
     def test_keyword_absent(self):
         self.assertTrue(evaluate("All good", keyword_absent="maintenance").ok)

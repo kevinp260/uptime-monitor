@@ -47,7 +47,7 @@ class MonitorForm(forms.ModelForm):
             "expected_status_min": "Lowest accepted final HTTP status.",
             "expected_status_max": "Highest accepted final HTTP status.",
             "slow_threshold_ms": "Optional. Blank = automatic, based on this site's usual 7-day speed.",
-            "keyword_present": "Fail the check if the page does not contain this text. Not case-sensitive.",
+            "keyword_present": "Fail the check if the page does not contain this text. Not case-sensitive. The page is read as raw HTML without running JavaScript, so on React/Vue/Angular apps without server-side rendering, use text from the page source (e.g. the title).",
             "keyword_absent": "Fail the check if the page contains this text, e.g. Maintenance. Not case-sensitive. Only the start of the page is searched (see above).",
             "json_path": "Dot-separated field in a JSON response, e.g. status, checks.database or items.0.state.",
             "json_expected": "Value the field must equal, e.g. ok, true or 200. Blank = the field must exist and not be null.",

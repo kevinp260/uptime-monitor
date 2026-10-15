@@ -78,9 +78,14 @@ jobs:
           version=$(sed -n 's/^const Version = "\(.*\)"$/\1/p' agent/internal/version/version.go)
           [ -n "$version" ] || { echo "Could not read the version"; exit 1; }
           tag="agent-v$version"
-          if gh release view "$tag" >/dev/null 2>&1; then
+          # Errors are also written as annotations (::error::), which show on the run's
+          # summary page, so the reason is visible without opening the full log.
+          if out=$(gh release view "$tag" 2>&1); then
             echo "$tag is already released; bump Version in agent/internal/version/version.go to publish a new one."
             exit 0
+          elif ! printf '%s' "$out" | grep -qi "not found"; then
+            echo "::error title=Could not look up release $tag::$(printf '%s' "$out" | tr '\n' ' ')"
+            exit 1
           fi
           cat > notes.md <<NOTES
           Uptime Monitor agent $version.
@@ -92,4 +97,9 @@ jobs:
 
           Full guide: agent/README.md in the repository.
           NOTES
-          gh release create "$tag" dist/* --target "$GITHUB_SHA" --title "Uptime agent $version" --notes-file notes.md
+          if ! out=$(gh release create "$tag" dist/* --target "$GITHUB_SHA" --title "Uptime agent $version" --notes-file notes.md 2>&1); then
+            printf '%s\n' "$out"
+            echo "::error title=Could not publish release $tag::$(printf '%s' "$out" | tr '\n' ' ')"
+            exit 1
+          fi
+          printf '%s\n' "$out"
