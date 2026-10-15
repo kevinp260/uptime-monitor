@@ -1,0 +1,60 @@
+{
+ "_comment": "Pages for the JavaScript-app hint on \"must contain\" failures. Read by monitoring/tests/test_content_checks.py and agent/internal/content/content_test.go so both checkers agree.",
+ "pages": [
+  {
+   "name": "vite react shell",
+   "js_app": true,
+   "html": "<!doctype html>\n<html lang=\"en\">\n  <head>\n    <meta charset=\"UTF-8\" />\n    <title>Expenshare</title>\n    <script type=\"module\" crossorigin src=\"/assets/index-a1b2.js\"></script>\n    <link rel=\"stylesheet\" href=\"/assets/index-c3d4.css\">\n  </head>\n  <body>\n    <div id=\"root\"></div>\n  </body>\n</html>\n"
+  },
+  {
+   "name": "create-react-app shell with noscript",
+   "js_app": true,
+   "html": "<!DOCTYPE html><html><head><title>React App</title></head><body><noscript>You need to enable JavaScript to run this app.</noscript><div id=\"root\"></div><script src=\"/static/js/main.js\"></script></body></html>"
+  },
+  {
+   "name": "angular shell",
+   "js_app": true,
+   "html": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>PetPal</title><base href=\"/\"></head><body><app-root></app-root><script src=\"runtime.js\" type=\"module\"></script><script src=\"main.js\" type=\"module\"></script></body></html>"
+  },
+  {
+   "name": "vue shell with a loading message",
+   "js_app": true,
+   "html": "<!DOCTYPE html><html><head><title>Trips</title><style>.spinner{margin:auto}</style></head><body><div id=\"app\"><div class=\"spinner\">Loading&hellip;</div></div><!-- built by vite --><script type=\"module\" src=\"/src/main.js\"></script></body></html>"
+  },
+  {
+   "name": "uppercase tags",
+   "js_app": true,
+   "html": "<HTML><HEAD><TITLE>Old</TITLE></HEAD><BODY><DIV ID=\"root\"></DIV><SCRIPT SRC=\"/app.js\"></SCRIPT></BODY></HTML>"
+  },
+  {
+   "name": "inline bundle with text inside the script",
+   "js_app": true,
+   "html": "<html><body><div id=\"root\"></div><script>window.__I18N__ = {\"signIn\": \"Sign in\", \"welcome\": \"Track shared expenses with friends and settle up in seconds. Track shared expenses with friends and settle up in seconds. Track shared expenses with friends and settle up in seconds. Track shared expenses with friends and settle up in seconds. Track shared expenses with friends and settle up in seconds. Track shared expenses with friends and settle up in seconds. \"};</script></body></html>"
+  },
+  {
+   "name": "server-rendered login page without scripts",
+   "js_app": false,
+   "html": "<!DOCTYPE html><html><head><title>Sign in | Budget</title></head><body><main><h1>Sign in</h1><form method=\"post\"><label>Username</label><input name=\"username\"><label>Password</label><input type=\"password\" name=\"password\"><button>Sign in</button></form></main></body></html>"
+  },
+  {
+   "name": "server-rendered page with scripts and real text",
+   "js_app": false,
+   "html": "<!DOCTYPE html><html><head><title>Expenshare</title><script src=\"/_next/static/chunks/main.js\" defer></script></head><body><div id=\"__next\"><header><nav>Home Pricing Sign in</nav></header><main><h1>Split bills without the awkwardness</h1><p>Track shared expenses with friends and settle up in seconds. Track shared expenses with friends and settle up in seconds. Track shared expenses with friends and settle up in seconds. Track shared expenses with friends and settle up in seconds. Track shared expenses with friends and settle up in seconds. Track shared expenses with friends and settle up in seconds. </p></main></div><script id=\"__NEXT_DATA__\" type=\"application/json\">{\"props\":{}}</script></body></html>"
+  },
+  {
+   "name": "short error page without scripts",
+   "js_app": false,
+   "html": "<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body>\r\n<center><h1>502 Bad Gateway</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n"
+  },
+  {
+   "name": "plain text response",
+   "js_app": false,
+   "html": "OK"
+  },
+  {
+   "name": "json response",
+   "js_app": false,
+   "html": "{\"status\": \"ok\", \"checks\": {\"database\": \"ok\"}}"
+  }
+ ]
+}
