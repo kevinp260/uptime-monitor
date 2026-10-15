@@ -13,9 +13,11 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/kevinp260/uptime-monitor/agent/internal/api"
 )
@@ -27,6 +29,40 @@ type Outcome struct {
 }
 
 const shownValueChars = 80
+
+// Detecting a JavaScript app shell (React/Vue/Angular without server-side rendering):
+// the HTML has scripts but almost no text of its own, because the browser draws the
+// page. Kept in step with monitoring/services/content_checks.py.
+var (
+	scriptTag  = regexp.MustCompile(`(?i)<script\b`)
+	nonVisible = regexp.MustCompile(`(?is)<!--.*?-->|<script\b[^>]*>.*?</script\s*>|<style\b[^>]*>.*?</style\s*>|` +
+		`<noscript\b[^>]*>.*?</noscript\s*>|<template\b[^>]*>.*?</template\s*>|<head\b[^>]*>.*?</head\s*>`)
+	tag    = regexp.MustCompile(`<[^>]*>`)
+	entity = regexp.MustCompile(`&[#a-zA-Z0-9]+;`)
+)
+
+// JSShellMaxTextChars is the most visible text a page can have and still count as a
+// JavaScript app shell.
+const JSShellMaxTextChars = 200
+
+// JSShellHint is appended to a "must contain" failure on a JavaScript app shell.
+const JSShellHint = "The page looks JavaScript-rendered: its text is drawn in the browser, which the " +
+	"monitor does not run. Pick text from the page source (e.g. the title), or check " +
+	"an API endpoint instead."
+
+// VisibleTextLength counts the characters a reader would see in the HTML before any
+// JavaScript runs (whitespace, tags, scripts, styles and the <head> excluded).
+func VisibleTextLength(html string) int {
+	text := nonVisible.ReplaceAllString(html, " ")
+	text = tag.ReplaceAllString(text, " ")
+	text = entity.ReplaceAllString(text, " ")
+	return utf8.RuneCountInString(strings.Join(strings.Fields(text), ""))
+}
+
+// LooksLikeJSApp reports whether html has scripts and almost no text of its own.
+func LooksLikeJSApp(html string) bool {
+	return scriptTag.MatchString(html) && VisibleTextLength(html) < JSShellMaxTextChars
+}
 
 // HasChecks reports whether the monitor configures any content check, i.e. whether
 // the checker needs to read the response body at all.
@@ -150,7 +186,11 @@ func Evaluate(m api.Monitor, body []byte, truncated bool, maxBytes int) Outcome 
 		if truncated {
 			where = " in the first " + SizeLabel(maxBytes)
 		}
-		return Outcome{Message: fmt.Sprintf(`Expected text "%s" not found%s`, present, where)}
+		message := fmt.Sprintf(`Expected text "%s" not found%s`, present, where)
+		if !truncated && LooksLikeJSApp(text) {
+			message += ". " + JSShellHint
+		}
+		return Outcome{Message: message}
 	}
 	if absent := strings.TrimSpace(m.KeywordAbsent); absent != "" && strings.Contains(folded, strings.ToLower(absent)) {
 		return Outcome{Message: fmt.Sprintf(`Unwanted text "%s" found`, absent)}

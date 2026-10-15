@@ -12,6 +12,23 @@ from dataclasses import dataclass
 _PATH_SEGMENT = re.compile(r"^[^.\s]+$")
 _SHOWN_VALUE_CHARS = 80
 
+# Detecting a JavaScript app shell (React/Vue/Angular without server-side rendering):
+# the HTML has scripts but almost no text of its own, because the browser draws the
+# page. Kept in step with agent/internal/content/content.go.
+_SCRIPT_TAG = re.compile(r"<script\b", re.IGNORECASE)
+_NON_VISIBLE = re.compile(
+    r"<!--.*?-->|<(script|style|noscript|template|head)\b[^>]*>.*?</\1\s*>",
+    re.IGNORECASE | re.DOTALL,
+)
+_TAG = re.compile(r"<[^>]*>")
+_ENTITY = re.compile(r"&[#a-zA-Z0-9]+;")
+JS_SHELL_MAX_TEXT_CHARS = 200
+JS_SHELL_HINT = (
+    "The page looks JavaScript-rendered: its text is drawn in the browser, which the "
+    "monitor does not run. Pick text from the page source (e.g. the title), or check "
+    "an API endpoint instead."
+)
+
 
 @dataclass(frozen=True)
 class ContentResult:
@@ -86,6 +103,19 @@ def json_value_matches(value, expected):
         return False
 
 
+def visible_text_length(html):
+    """Characters of text a reader would see in the HTML before any JavaScript runs."""
+    text = _NON_VISIBLE.sub(" ", html)
+    text = _TAG.sub(" ", text)
+    text = _ENTITY.sub(" ", text)
+    return len("".join(text.split()))
+
+
+def looks_like_js_app(html):
+    """True for an HTML page with scripts and almost no text of its own."""
+    return bool(_SCRIPT_TAG.search(html)) and visible_text_length(html) < JS_SHELL_MAX_TEXT_CHARS
+
+
 def _size_label(max_bytes):
     return f"{max_bytes // 1024} KB" if max_bytes >= 1024 else f"{max_bytes} bytes"
 
@@ -101,7 +131,10 @@ def evaluate_content(monitor, body, *, truncated, max_bytes, encoding=None):
     present = (monitor.keyword_present or "").strip()
     if present and present.casefold() not in folded:
         where = f" in the first {_size_label(max_bytes)}" if truncated else ""
-        return ContentResult(False, f'Expected text "{present}" not found{where}')
+        message = f'Expected text "{present}" not found{where}'
+        if not truncated and looks_like_js_app(text):
+            message += f". {JS_SHELL_HINT}"
+        return ContentResult(False, message)
 
     absent = (monitor.keyword_absent or "").strip()
     if absent and absent.casefold() in folded:

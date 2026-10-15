@@ -2,6 +2,8 @@ package content
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -174,5 +176,62 @@ func TestEvaluate(t *testing.T) {
 				t.Errorf("Evaluate() = %+v\n                 want %+v", got, tt.want)
 			}
 		})
+	}
+}
+
+// jsAppPages loads the sample pages shared with monitoring/tests/test_content_checks.py.
+func jsAppPages(t *testing.T) []struct {
+	Name  string `json:"name"`
+	HTML  string `json:"html"`
+	JSApp bool   `json:"js_app"`
+} {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "pages", "js_app.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Pages []struct {
+			Name  string `json:"name"`
+			HTML  string `json:"html"`
+			JSApp bool   `json:"js_app"`
+		} `json:"pages"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatal(err)
+	}
+	if len(file.Pages) == 0 {
+		t.Fatal("no sample pages")
+	}
+	return file.Pages
+}
+
+func TestLooksLikeJSApp(t *testing.T) {
+	for _, page := range jsAppPages(t) {
+		t.Run(page.Name, func(t *testing.T) {
+			if got := LooksLikeJSApp(page.HTML); got != page.JSApp {
+				t.Errorf("LooksLikeJSApp() = %v, want %v (visible text: %d chars)", got, page.JSApp, VisibleTextLength(page.HTML))
+			}
+		})
+	}
+}
+
+func TestMissingKeywordHint(t *testing.T) {
+	for _, page := range jsAppPages(t) {
+		t.Run(page.Name, func(t *testing.T) {
+			got := Evaluate(api.Monitor{KeywordPresent: "text that is nowhere"}, []byte(page.HTML), false, 131072)
+			want := `Expected text "text that is nowhere" not found`
+			if page.JSApp {
+				want += ". " + JSShellHint
+			}
+			if got != (Outcome{Message: want}) {
+				t.Errorf("Evaluate() = %+v\nwant message %q", got, want)
+			}
+		})
+	}
+	shell := `<div id="root"></div><script src="/a.js"></script>`
+	got := Evaluate(api.Monitor{KeywordPresent: "x"}, []byte(shell), true, 2048)
+	if want := `Expected text "x" not found in the first 2 KB`; got.Message != want {
+		t.Errorf("truncated page: got %q, want %q", got.Message, want)
 	}
 }
