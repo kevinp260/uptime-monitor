@@ -39,7 +39,10 @@ func TestClassify(t *testing.T) {
 	}{
 		{"private", fmt.Errorf("dial: %w", ErrPrivateTarget), InvalidURL, "Hostname resolves to a private, local, or reserved address"},
 		{"deadline", fmt.Errorf("get: %w", context.DeadlineExceeded), Timeout, "Request exceeded 10 seconds"},
-		{"dns", &net.DNSError{Err: "no such host", Name: "nope.invalid", IsNotFound: true}, DNSError, "Host could not be resolved"},
+		{"dns not found", &net.DNSError{Err: "no such host", Name: "nope.invalid", IsNotFound: true}, DNSError, DNSNotFoundMessage},
+		{"dns server failure", &net.DNSError{Err: "server misbehaving", Name: "example.com", IsTemporary: true}, DNSError, DNSNoAnswerMessage},
+		{"dns server timeout", &net.DNSError{Err: "i/o timeout", Name: "example.com", IsTimeout: true}, DNSError, DNSNoAnswerMessage},
+		{"dns cut off by the check deadline", &net.DNSError{Err: "i/o timeout", Name: "example.com", IsTimeout: true, UnwrapErr: context.DeadlineExceeded}, Timeout, "Request exceeded 10 seconds"},
 		{"unknown CA", fmt.Errorf("get: %w", x509.UnknownAuthorityError{}), TLSError, "TLS certificate or handshake validation failed"},
 		{"hostname", x509.HostnameError{Host: "x"}, TLSError, "TLS certificate or handshake validation failed"},
 		{"refused", refused, ConnectionError, "Connection failed"},
