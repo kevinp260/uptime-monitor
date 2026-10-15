@@ -379,6 +379,7 @@ The suite covers healthy checks, temporary and confirmed failures, continued out
 
 - **Monitors remain UNKNOWN:** check `worker` and `beat` logs, then verify Redis and PostgreSQL health with `docker compose ps`.
 - **Check now says it cannot queue:** Redis is unavailable or `REDIS_URL` is wrong.
+- **Checks show DNS_ERROR:** the message says which kind. *Name not found* means the domain has no such record: check the URL and the domain's DNS. *No answer from the DNS server* means the lookup itself failed; it was already retried once after a second. The worker uses public DNS services (1.1.1.1, 9.9.9.9, 8.8.8.8, set under `dns:` for `worker` in `compose.yml`) rather than the VPS provider's, because provider resolvers occasionally leave lookups unanswered. Public DNS cannot resolve Tailscale `*.ts.net` names: if a monitor needs one, remove those lines and instead set global nameservers (and "Override local DNS") in the Tailscale admin console, which affects every device on the tailnet.
 - **Checks show INVALID_URL:** inspect the URL and DNS answers. A public hostname resolving to any private/reserved address is blocked unless private targets are enabled.
 - **No email:** inspect failed `NotificationEvent` rows in Django admin and worker logs. Verify `EMAIL_ENABLED`, recipients, TLS/SSL choice, SMTP firewall egress, and provider credentials.
 - **No push prompt:** use the private HTTPS Tailscale URL, check browser support and site permission, and make sure the PWA was not installed from the old public origin.

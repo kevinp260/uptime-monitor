@@ -26,6 +26,14 @@ const (
 	UnknownError    = "UNKNOWN_ERROR"
 )
 
+// DNS failure messages, the same as the built-in checker's. "Name not found" means the
+// domain has no such record; "no answer" means the DNS server failed or timed out, which
+// is usually a problem on the checking side and is retried once (see Check).
+const (
+	DNSNotFoundMessage = "Host could not be resolved: name not found"
+	DNSNoAnswerMessage = "Host could not be resolved: no answer from the DNS server"
+)
+
 // ErrorTypes lists every error type, sorted.
 var ErrorTypes = []string{ConnectionError, ContentError, DNSError, HTTPError, InvalidURL, Timeout, TLSError, UnknownError}
 
@@ -38,7 +46,8 @@ var ErrPrivateTarget = errors.New("Hostname resolves to a private, local, or res
 //
 //	errors.Is(err, ErrPrivateTarget)             -> INVALID_URL  "Hostname resolves to a private, local, or reserved address"
 //	deadline exceeded / net.Error with Timeout() -> TIMEOUT      "Request exceeded 10 seconds"
-//	*net.DNSError                                -> DNS_ERROR    "Host could not be resolved"
+//	*net.DNSError, name not found                -> DNS_ERROR    "Host could not be resolved: name not found"
+//	*net.DNSError, anything else                 -> DNS_ERROR    "Host could not be resolved: no answer from the DNS server"
 //	certificate / TLS handshake problems         -> TLS_ERROR    "TLS certificate or handshake validation failed"
 //	refused, reset, closed connections           -> CONNECTION_ERROR "Connection failed"
 //	anything else                                -> UNKNOWN_ERROR "HTTP client error: <err>"
@@ -57,10 +66,18 @@ func Classify(err error, timeout time.Duration) (errorType, message string) {
 	switch {
 	case errors.Is(err, ErrPrivateTarget):
 		return InvalidURL, ErrPrivateTarget.Error()
-	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
+	case errors.Is(err, context.DeadlineExceeded):
+		// The check's own time limit ran out (a DNS error caused by it wraps it too).
 		return Timeout, fmt.Sprintf("Request exceeded %d seconds", int(timeout.Seconds()))
 	case errors.As(err, &dnsErr):
-		return DNSError, "Host could not be resolved"
+		// Before the generic timeout case: a DNS server that times out is "no answer",
+		// not the site being slow.
+		if dnsErr.IsNotFound {
+			return DNSError, DNSNotFoundMessage
+		}
+		return DNSError, DNSNoAnswerMessage
+	case errors.As(err, &netErr) && netErr.Timeout():
+		return Timeout, fmt.Sprintf("Request exceeded %d seconds", int(timeout.Seconds()))
 	case errors.As(err, &unknownAuth), errors.As(err, &hostErr), errors.As(err, &invalidCert),
 		errors.As(err, &verifyErr), errors.As(err, &recordErr), errors.As(err, &alertErr),
 		strings.Contains(err.Error(), "tls: "):

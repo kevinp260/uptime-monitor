@@ -54,12 +54,11 @@ def validate_target_url(url, *, resolve=True, allow_private=None):
 
     if resolve and literal is None and not allow_private:
         target_port = port or (443 if parsed.scheme == "https" else 80)
-        try:
-            addresses = socket.getaddrinfo(parsed.hostname, target_port, type=socket.SOCK_STREAM)
-        except socket.gaierror as exc:
-            raise exc
+        # A failed lookup raises socket.gaierror with its errno intact; the checker
+        # uses it to tell "name not found" from "no answer from the DNS server".
+        addresses = socket.getaddrinfo(parsed.hostname, target_port, type=socket.SOCK_STREAM)
         if not addresses:
-            raise socket.gaierror(f"Host {parsed.hostname} could not be resolved")
+            raise socket.gaierror(socket.EAI_NONAME, f"Host {parsed.hostname} could not be resolved")
         for address in {item[4][0] for item in addresses}:
             if _is_blocked_address(address):
                 raise UnsafeTargetError("Hostname resolves to a private, local, or reserved address")
