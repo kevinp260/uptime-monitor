@@ -158,7 +158,7 @@ The dashboard is private and requires a password plus a verified TOTP device. Th
 - slow-response alerts on/off and an optional fixed threshold in milliseconds
 - optional content checks (see below)
 
-The detail page provides **Check now**, edit, enable/disable, permanent deletion, recent checks, recent incidents, streak counters, and configuration. Permanent deletion cascades to history and requires a confirmation page; disabling preserves history.
+The detail page provides **Check now**, edit, enable/disable, permanent deletion, recent checks, recent incidents, streak counters, and configuration. Permanent deletion cascades to history and requires a confirmation page; disabling preserves history. Disabling a monitor that is DOWN closes its open incident as **STOPPED** (ended when monitoring stopped, no recovery alert; an opening alert not yet sent is cancelled) and resets its state to UNKNOWN. If it is enabled again while still failing, the outage is confirmed afresh: a new incident and a DOWN alert once the failure threshold is reached.
 
 ## Login, TOTP, and session behavior
 
