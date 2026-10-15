@@ -109,7 +109,9 @@ select.field-control,
   background-size: 16px 16px;
 }
 
-/* Preserve the native picker while masking platform-specific indicators. */
+/* Date fields show the same icon set as the select chevrons. The browser's own
+   calendar button is kept (it opens the native date picker) but made invisible and
+   stretched over the custom icon, so clicking the visible icon opens the picker. */
 .date-control {
   position: relative;
   display: block;
@@ -117,22 +119,23 @@ select.field-control,
 }
 
 .date-control input.field-control[type="date"] {
+  position: relative;
   display: block;
   padding-right: 38px;
   background-image: none;
 }
 
-.date-control::after {
-  content: "";
+.date-control input[type="date"]::-webkit-calendar-picker-indicator {
   position: absolute;
-  z-index: 1;
-  top: 1px;
-  right: 1px;
-  bottom: 1px;
-  width: 34px;
-  border-radius: 0 6px 6px 0;
-  background: #0c1219;
-  pointer-events: none;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 38px;
+  height: auto;
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+  cursor: pointer;
 }
 
 .date-control .date-icon {
@@ -145,6 +148,11 @@ select.field-control,
   color: var(--muted);
   transform: translateY(-50%);
   pointer-events: none;
+}
+
+.date-control:hover .date-icon,
+.date-control input[type="date"]:focus + .date-icon {
+  color: var(--text);
 }
 
 .advanced summary {
