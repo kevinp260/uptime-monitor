@@ -274,6 +274,9 @@ class Incident(models.Model):
     recovered_from = models.CharField(max_length=100, blank=True)
     recovery_status_code = models.PositiveSmallIntegerField(null=True, blank=True)
     recovery_response_time_ms = models.PositiveIntegerField(null=True, blank=True)
+    # Closed because the monitor was turned off, not because the site recovered:
+    # resolved_at is when monitoring stopped and no recovery alert is sent.
+    monitoring_stopped = models.BooleanField(default=False)
 
     class Meta:
         ordering = ["-started_at", "-pk"]

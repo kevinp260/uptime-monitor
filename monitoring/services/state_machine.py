@@ -177,6 +177,11 @@ def record_check_outcome(monitor_id, execution_id, outcome, *, checked_at=None, 
         final_url=outcome.final_url,
     )
 
+    if not monitor.enabled:
+        # A check that was already running when the monitor was turned off: keep it
+        # as history, but a stopped monitor has no state to change.
+        return StateUpdate(check_result.pk, previous_state, previous_state, applied=False)
+
     reporter = _location_status(monitor, agent)
     if reporter.pk and reporter.last_checked_at and checked_at < reporter.last_checked_at:
         # A late, out-of-order result (e.g. from a batched agent) is kept as history
@@ -273,3 +278,49 @@ def record_check_outcome(monitor_id, execution_id, outcome, *, checked_at=None, 
         incident_id=incident.pk if incident else None,
         notification_event_id=event.pk if event else None,
     )
+
+
+@transaction.atomic
+def stop_monitoring(monitor_id, *, now=None):
+    """Bring a monitor that was just turned off to a clean, neutral state.
+
+    Its open incident is closed as "monitoring stopped" (no recovery alert, and an
+    opening alert not sent yet is cancelled), and its state and counters return to
+    UNKNOWN. If it is turned on again while still failing, the outage is confirmed
+    afresh: a new incident and a new DOWN alert after the failure threshold.
+    Returns the closed incident's id, or None.
+    """
+    now = now or timezone.now()
+    monitor = Monitor.objects.select_for_update().filter(pk=monitor_id).first()
+    if monitor is None:
+        return None
+    incident = Incident.objects.select_for_update().filter(monitor=monitor, resolved_at__isnull=True).first()
+    if incident is not None:
+        incident.resolved_at = max(now, incident.started_at)
+        incident.monitoring_stopped = True
+        incident.save(update_fields=["resolved_at", "monitoring_stopped"])
+        NotificationEvent.objects.filter(
+            incident=incident,
+            event_type=NotificationEvent.EventType.DOWN,
+            status__in=[NotificationEvent.Status.PENDING, NotificationEvent.Status.FAILED],
+        ).update(status=NotificationEvent.Status.CANCELLED, claimed_until=None)
+    LocationStatus.objects.filter(monitor=monitor).update(
+        state=Monitor.State.UNKNOWN,
+        consecutive_failures=0,
+        consecutive_successes=0,
+        failure_streak_started_at=None,
+    )
+    monitor.current_state = Monitor.State.UNKNOWN
+    monitor.consecutive_failures = 0
+    monitor.consecutive_successes = 0
+    monitor.failure_streak_started_at = None
+    monitor.save(
+        update_fields=[
+            "current_state",
+            "consecutive_failures",
+            "consecutive_successes",
+            "failure_streak_started_at",
+            "updated_at",
+        ]
+    )
+    return incident.pk if incident else None

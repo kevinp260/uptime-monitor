@@ -104,6 +104,10 @@ class MonitorForm(forms.ModelForm):
         if commit:
             monitor.save()
             self.save_m2m()
+            if self._was_enabled and not monitor.enabled:
+                from monitoring.services.state_machine import stop_monitoring
+
+                stop_monitoring(monitor.pk)
             if self._previous_url is not None:
                 from monitoring.services.health_warnings import apply_settings_change
 

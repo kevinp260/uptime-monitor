@@ -121,7 +121,7 @@
     <section class="card panel">
       <div class="panel-header"><h2>Recent incidents</h2><a class="panel-link" href="{% url 'monitoring:incident_history' %}?monitor={{ monitor.pk }}">View all {% include "monitoring/_icon.html" with name="arrow-right" %}</a></div>
       <div class="table-wrap"><table><thead><tr><th>Started</th><th>Status</th><th>Duration</th></tr></thead><tbody>
-      {% for incident in recent_incidents %}<tr><td>{{ incident.started_at|date:"M j, H:i" }}</td><td>{% if incident.resolved_at %}<span class="badge badge-up">RESOLVED</span>{% else %}<span class="badge badge-down">OPEN</span>{% endif %}</td><td>{{ incident.duration|duration }}</td></tr>{% empty %}<tr><td colspan="3" class="empty-cell">No incidents recorded.</td></tr>{% endfor %}
+      {% for incident in recent_incidents %}<tr><td>{{ incident.started_at|date:"M j, H:i" }}</td><td>{% if incident.monitoring_stopped %}<span class="badge badge-disabled" title="Closed when the monitor was turned off, not by a recovery">STOPPED</span>{% elif incident.resolved_at %}<span class="badge badge-up">RESOLVED</span>{% else %}<span class="badge badge-down">OPEN</span>{% endif %}</td><td>{{ incident.duration|duration }}</td></tr>{% empty %}<tr><td colspan="3" class="empty-cell">No incidents recorded.</td></tr>{% endfor %}
       </tbody></table></div>
       {% if recent_warnings %}
       <div class="panel-header panel-subheader"><h2>Recent warnings</h2></div>
