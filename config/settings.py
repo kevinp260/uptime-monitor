@@ -40,6 +40,7 @@ INSTALLED_APPS = [
     "django_otp.plugins.otp_totp",
     "two_factor",
     "monitoring",
+    "kvn_notify",
 ]
 
 MIDDLEWARE = [
@@ -191,12 +192,32 @@ VAPID_PUBLIC_KEY = os.getenv("VAPID_PUBLIC_KEY", "").strip()
 VAPID_PRIVATE_KEY = os.getenv("VAPID_PRIVATE_KEY", "").strip()
 VAPID_SUBJECT = os.getenv("VAPID_SUBJECT", "").strip()
 WEB_PUSH_TIMEOUT = max(1, min(30, int(os.getenv("WEB_PUSH_TIMEOUT", "10"))))
+# Public address, used for the "Open" button in alert emails. Defaults to the first
+# CSRF trusted origin, which is the app's own address in a normal deployment.
+SITE_URL = os.getenv("SITE_URL", "").strip() or (CSRF_TRUSTED_ORIGINS[0] if CSRF_TRUSTED_ORIGINS else "")
 if WEB_PUSH_ENABLED and not all((VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT)):
     raise ImproperlyConfigured(
         "WEB_PUSH_ENABLED requires VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, and VAPID_SUBJECT"
     )
 if WEB_PUSH_ENABLED and not VAPID_SUBJECT.startswith(("mailto:", "https://")):
     raise ImproperlyConfigured("VAPID_SUBJECT must be a mailto: or HTTPS contact URI")
+
+# Alerts are delivered by kvn-notify: push to every device that turned notifications
+# on, and email to ALERT_EMAIL_TO only if no device accepts the push (monitoring.alerts).
+KVN_NOTIFY = {
+    "VAPID_PUBLIC_KEY": VAPID_PUBLIC_KEY,
+    "VAPID_PRIVATE_KEY": VAPID_PRIVATE_KEY,
+    "VAPID_SUBJECT": VAPID_SUBJECT,
+    "ICON": "icons/uptime-192.png",
+    "BADGE": "icons/uptime-badge-96.png",
+    "SITE_URL": SITE_URL,
+    "DISPATCH": "celery",
+    "AUTH": "session",
+    # Managing devices needs a verified second factor, like every other page.
+    "PERMISSION": "monitoring.access.verified_user",
+    "PUSH_TIMEOUT": WEB_PUSH_TIMEOUT,
+    "EMAIL": {"FROM": DEFAULT_FROM_EMAIL, "BRAND_NAME": "Uptime Monitor"},
+}
 
 REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379/0")
 CELERY_BROKER_URL = REDIS_URL
@@ -211,9 +232,14 @@ CELERY_BEAT_SCHEDULE = {
         "task": "monitoring.tasks.dispatch_due_monitors",
         "schedule": 60.0,
     },
-    "dispatch-pending-notifications": {
-        "task": "monitoring.tasks.dispatch_pending_notifications",
+    # Sends alert retries, and anything queued while Redis was unreachable.
+    "kvn-notify-sweep": {
+        "task": "kvn_notify.process_due",
         "schedule": 60.0,
+    },
+    "kvn-notify-cleanup": {
+        "task": "kvn_notify.cleanup",
+        "schedule": 3600.0,
     },
     "cleanup-old-check-results": {
         "task": "monitoring.tasks.cleanup_old_check_results",

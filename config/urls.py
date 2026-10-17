@@ -23,6 +23,8 @@ urlpatterns = [
     path("manifest.webmanifest", pwa_manifest, name="pwa_manifest"),
     path("service-worker.js", service_worker, name="service_worker"),
     path("offline/", pwa_offline, name="pwa_offline"),
+    # Device subscriptions and test pushes (kvn-notify), behind login + 2FA.
+    path("notify/", include("kvn_notify.urls")),
     path("admin/", admin.site.urls),
     path("login/", RedirectView.as_view(pattern_name="two_factor:login", permanent=False), name="login"),
     path("logout/", auth_views.LogoutView.as_view(), name="logout"),

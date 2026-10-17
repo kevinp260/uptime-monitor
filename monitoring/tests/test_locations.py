@@ -6,7 +6,8 @@ from django.db.migrations.executor import MigrationExecutor
 from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
-from monitoring.models import Agent, CheckResult, Incident, LocationStatus, Monitor, NotificationEvent
+from monitoring.models import Agent, CheckResult, Incident, LocationStatus, Monitor
+from monitoring.tests.alerting import DOWN, RECOVERED, alerts, email_alerts, send_queued_alerts
 from monitoring.services import stats
 from monitoring.services.checker import CheckOutcome
 from monitoring.services.state_machine import majority, record_check_outcome
@@ -28,6 +29,7 @@ def make_agent(name):
     return agent
 
 
+@email_alerts
 @override_settings(PRIMARY_LOCATION_NAME="Monitor server", WEB_PUSH_ENABLED=False)
 class MajorityTests(TestCase):
     def setUp(self):
@@ -68,7 +70,7 @@ class MajorityTests(TestCase):
         incident = Incident.objects.get()
         self.assertEqual(incident.started_at, self.now + timedelta(seconds=2))  # the earliest failing location
         self.assertEqual(incident.detected_from, "Frankfurt, Monitor server")
-        self.assertEqual(NotificationEvent.objects.filter(event_type="DOWN").count(), 1)
+        self.assertEqual(alerts(DOWN).count(), 1)
 
     def test_recovers_when_majority_no_longer_down(self):
         self.report(bad())
@@ -79,7 +81,7 @@ class MajorityTests(TestCase):
         update = self.report(ok(), self.frankfurt)
         self.assertEqual(update.current_state, "UP")
         self.assertIsNotNone(Incident.objects.get().resolved_at)
-        self.assertEqual(NotificationEvent.objects.filter(event_type="RECOVERY").count(), 1)
+        self.assertEqual(alerts(RECOVERED).count(), 1)
 
     def test_three_locations_need_two(self):
         tirana = make_agent("Tirana")
@@ -211,6 +213,7 @@ class UpgradeMigrationTests(TransactionTestCase):
         executor.migrate(executor.loader.graph.leaf_nodes())
 
 
+@email_alerts
 @override_settings(PRIMARY_LOCATION_NAME="Monitor server", WEB_PUSH_ENABLED=False)
 class ReviewFindingTests(TestCase):
     """Regression tests for issues found in code review of the multi-location logic."""
@@ -248,8 +251,6 @@ class ReviewFindingTests(TestCase):
     def test_recovery_email_reports_the_check_that_recovered(self):
         from django.core import mail
 
-        from monitoring.tasks import send_notification_event
-
         now = timezone.now()
         for i in range(2):
             record_check_outcome(self.monitor.pk, uuid.uuid4(), bad(), checked_at=now + timedelta(seconds=i))
@@ -261,8 +262,8 @@ class ReviewFindingTests(TestCase):
         record_check_outcome(self.monitor.pk, uuid.uuid4(), ok(140), agent=self.frankfurt, checked_at=now + timedelta(seconds=5))
         incident = Incident.objects.get()
         self.assertEqual((incident.recovered_from, incident.recovery_status_code, incident.recovery_response_time_ms), ("Frankfurt", 200, 140))
-        send_notification_event.run(NotificationEvent.objects.get(event_type="RECOVERY").pk)
-        body = mail.outbox[0].body
+        send_queued_alerts()
+        [body] = [m.body for m in mail.outbox if m.subject.startswith("[RECOVERED]")]
         self.assertIn("HTTP status: 200", body)
         self.assertIn("Response time: 140 ms", body)
         self.assertIn("Seen from: Frankfurt", body)

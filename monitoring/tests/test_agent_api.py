@@ -10,8 +10,10 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
+from kvn_notify.models import Delivery
 from monitoring.api import build_config
 from monitoring.models import Agent, CheckResult, Incident, LocationStatus, Monitor
+from monitoring.tests.alerting import email_alerts
 from monitoring.tests.factories import create_monitor, force_otp_login
 
 
@@ -202,6 +204,7 @@ class ResultsTests(AgentApiTestCase):
         self.assertEqual(self.client.get(url, **self.auth).status_code, 405)
 
     @override_settings(WEB_PUSH_ENABLED=False)
+    @email_alerts
     def test_outage_confirmed_by_agent_queues_alert(self):
         monitor = create_monitor(current_state="UP", failure_threshold=1)
         from monitoring.services.checker import CheckOutcome
@@ -215,18 +218,24 @@ class ResultsTests(AgentApiTestCase):
         failing = self.result(
             monitor, success=False, status_code=None, error_type="TIMEOUT", error_message="Request exceeded 10 seconds"
         )
-        with patch("monitoring.tasks.send_notification_event.delay") as delay:
+        with patch("kvn_notify.tasks.send_deliveries.delay") as delay, self.captureOnCommitCallbacks(execute=True):
             body = self.post_results([failing]).json()
         self.assertEqual(body["accepted"], 1)
         incident = Incident.objects.get()
         self.assertEqual(incident.detected_from, "Frankfurt, Monitor server")
         delay.assert_called_once()
 
+    @email_alerts
     def test_broker_outage_does_not_lose_results(self):
         monitor = create_monitor(current_state="UP", failure_threshold=1)
         failing = self.result(monitor, success=False, error_type="TIMEOUT", error_message="timeout", status_code=None)
-        with patch("monitoring.tasks.send_notification_event.delay", side_effect=ConnectionError("redis down")):
+        with (
+            patch("kvn_notify.tasks.send_deliveries.delay", side_effect=ConnectionError("redis down")),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
             self.assertEqual(self.post_results([failing]).json()["accepted"], 1)
+        # The alert waits in the queue; the periodic sweep sends it once Redis is back.
+        self.assertTrue(Delivery.objects.filter(status=Delivery.Status.PENDING).exists())
 
 
 class ContractTests(AgentApiTestCase):

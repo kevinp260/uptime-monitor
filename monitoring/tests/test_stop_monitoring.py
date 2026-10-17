@@ -1,5 +1,6 @@
 import importlib
 import uuid
+from unittest.mock import MagicMock
 from datetime import timedelta
 
 from django.apps import apps
@@ -10,9 +11,10 @@ from django.urls import reverse
 from django.utils import timezone
 
 from monitoring.forms import MonitorForm
-from monitoring.models import CheckResult, Incident, LocationStatus, Monitor, NotificationEvent
+from kvn_notify.models import Delivery
+from monitoring.models import CheckResult, Incident, LocationStatus, Monitor
 from monitoring.services.state_machine import record_check_outcome, stop_monitoring
-from monitoring.tasks import send_notification_event
+from monitoring.tests.alerting import DOWN, RECOVERED, alerts, email_alerts, send_queued_alerts
 from monitoring.tests.factories import create_monitor, force_otp_login
 from monitoring.tests.test_state_machine import failed, healthy
 
@@ -27,6 +29,7 @@ def make_down(monitor):
     return Incident.objects.get(monitor=monitor, resolved_at__isnull=True)
 
 
+@email_alerts
 class StopMonitoringTests(TestCase):
     def setUp(self):
         self.monitor = create_monitor(current_state=Monitor.State.UP, failure_threshold=2)
@@ -41,16 +44,16 @@ class StopMonitoringTests(TestCase):
         self.assertEqual(closed_id, incident.pk)
         self.assertIsNotNone(incident.resolved_at)
         self.assertTrue(incident.monitoring_stopped)
-        self.assertFalse(NotificationEvent.objects.filter(event_type=NotificationEvent.EventType.RECOVERY).exists())
+        self.assertFalse(alerts(RECOVERED).exists())
 
     def test_cancels_a_down_alert_not_sent_yet(self):
-        incident = make_down(self.monitor)
-        event = NotificationEvent.objects.get(incident=incident, event_type=NotificationEvent.EventType.DOWN)
+        make_down(self.monitor)
+        delivery = Delivery.objects.get(notification__type=DOWN)
         stop_monitoring(self.monitor.pk)
 
-        event.refresh_from_db()
-        self.assertEqual(event.status, NotificationEvent.Status.CANCELLED)
-        self.assertEqual(send_notification_event.run(event.pk)["status"], "skipped")
+        delivery.refresh_from_db()
+        self.assertEqual(delivery.status, Delivery.Status.CANCELLED)
+        self.assertEqual(send_queued_alerts().processed, 0)
         self.assertEqual(len(mail.outbox), 0)
 
     def test_resets_state_and_every_location(self):
@@ -103,7 +106,7 @@ class StopMonitoringTests(TestCase):
         old.refresh_from_db()
         self.assertTrue(old.monitoring_stopped)
         self.assertGreater(new.started_at, old.resolved_at)
-        self.assertTrue(NotificationEvent.objects.filter(incident=new, event_type=NotificationEvent.EventType.DOWN).exists())
+        self.assertTrue(alerts(DOWN).filter(data__incident_id=new.pk).exists())
 
     def test_reenabled_and_healthy_just_becomes_up(self):
         make_down(self.monitor)
@@ -111,7 +114,7 @@ class StopMonitoringTests(TestCase):
         record_check_outcome(self.monitor.pk, uuid.uuid4(), healthy())
         self.monitor.refresh_from_db()
         self.assertEqual(self.monitor.current_state, Monitor.State.UP)
-        self.assertFalse(NotificationEvent.objects.filter(event_type=NotificationEvent.EventType.RECOVERY).exists())
+        self.assertFalse(alerts(RECOVERED).exists())
 
 
 class DisablingFromTheDashboardTests(TestCase):
@@ -163,6 +166,16 @@ class DisablingFromTheDashboardTests(TestCase):
         self.assertContains(response, "STOPPED")
 
 
+class _AppsBefore0009:
+    """The live models, plus a stand-in for NotificationEvent, which 0009 removed after
+    alerts moved to kvn-notify. The 0007 step only cancelled unsent events with it."""
+
+    def get_model(self, app_label, model_name):
+        if model_name == "NotificationEvent":
+            return MagicMock()
+        return apps.get_model(app_label, model_name)
+
+
 class MigrationTests(TestCase):
     """The 0007 data step closes incidents of monitors that were already disabled."""
 
@@ -175,7 +188,7 @@ class MigrationTests(TestCase):
         active_incident = make_down(active)
 
         migration = importlib.import_module("monitoring.migrations.0007_incident_monitoring_stopped")
-        migration.close_incidents_of_disabled_monitors(apps, None)
+        migration.close_incidents_of_disabled_monitors(_AppsBefore0009(), None)
 
         incident.refresh_from_db()
         active_incident.refresh_from_db()

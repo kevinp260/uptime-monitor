@@ -1,7 +1,7 @@
 {% load static %}
 "use strict";
 
-const CACHE_NAME = "uptime-monitor-shell-v6";
+const CACHE_NAME = "uptime-monitor-shell-v7";
 const STATIC_ASSETS = [
   "{% static 'monitoring.css' %}",
   "{% static 'ui-icons.css' %}",
@@ -10,6 +10,7 @@ const STATIC_ASSETS = [
   "{% static 'autorefresh.js' %}",
   "{% static 'icons/lucide/chevron-down.svg' %}",
   "{% static 'icons/uptime-32.png' %}",
+  "{% static 'icons/uptime-badge-96.png' %}",
   "{% static 'icons/uptime-180.png' %}",
   "{% static 'icons/uptime-192.png' %}",
   "{% static 'icons/uptime-512.png' %}",
@@ -53,51 +54,7 @@ self.addEventListener("fetch", (event) => {
   }
 });
 
-self.addEventListener("push", (event) => {
-  let payload = {
-    title: "Uptime Monitor",
-    body: "A monitor changed state.",
-    url: "/",
-    icon: "{% static 'icons/uptime-192.png' %}",
-    badge: "{% static 'icons/uptime-32.png' %}",
-  };
-  if (event.data) {
-    try {
-      payload = { ...payload, ...event.data.json() };
-    } catch (_error) {
-      payload.body = event.data.text().slice(0, 220);
-    }
-  }
-  event.waitUntil(
-    self.registration.showNotification(payload.title, {
-      body: payload.body,
-      tag: payload.tag || "uptime-monitor",
-      icon: payload.icon,
-      badge: payload.badge,
-      data: { url: payload.url || "/" },
-    })
-  );
-});
-
-self.addEventListener("notificationclick", (event) => {
-  event.notification.close();
-  let destination = "/";
-  try {
-    const candidate = new URL(event.notification.data?.url || "/", self.location.origin);
-    if (candidate.origin === self.location.origin) destination = candidate.href;
-  } catch (_error) {
-    destination = "/";
-  }
-
-  event.waitUntil(
-    clients.matchAll({ type: "window", includeUncontrolled: true }).then((windows) => {
-      for (const client of windows) {
-        if ("focus" in client) {
-          client.navigate(destination);
-          return client.focus();
-        }
-      }
-      return clients.openWindow(destination);
-    })
-  );
-});
+// Push notifications: shown and opened by kvn-notify's handlers. The server sends the
+// title, text, icon, badge and link with every alert.
+self.KVN_NOTIFY_SW_OPTIONS = { defaultTitle: "Uptime Monitor" };
+importScripts("{% static 'kvn_notify/sw.js' %}");
