@@ -36,7 +36,7 @@
           <tbody>
             {% for subscription in subscriptions %}
             <tr>
-              <td title="{{ subscription.user_agent }}">{{ subscription.user_agent|default:"Browser"|truncatechars:48 }}</td>
+              <td title="{{ subscription.user_agent }}">{{ subscription.label }}</td>
               <td>{% if subscription.active %}<span class="badge badge-up">ACTIVE</span>{% else %}<span class="badge badge-disabled">INACTIVE</span>{% endif %}</td>
               <td>{{ subscription.created_at|date:"Y-m-d H:i T" }}</td>
               <td>{{ subscription.last_success_at|date:"Y-m-d H:i T"|default:"—" }}</td>
