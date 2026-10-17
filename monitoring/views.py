@@ -11,13 +11,13 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.templatetags.static import static
 from django.urls import reverse
 from django.utils import timezone
-from django.utils.dateparse import parse_date
+from django.utils.dateparse import parse_date, parse_datetime
 from django.views.decorators.http import require_POST
 from django_otp.decorators import otp_required
 
 from monitoring.forms import MonitorForm
 from kvn_notify.models import PushSubscription
-from monitoring.models import Agent, Incident, LocationStatus, Monitor, MonitorWarning
+from monitoring.models import Agent, CheckResult, Incident, LocationStatus, Monitor, MonitorWarning
 from monitoring.services import charts, stats
 from monitoring.services.health_warnings import close_warnings_quietly
 from monitoring.services.state_machine import majority, stop_monitoring
@@ -175,6 +175,16 @@ def dashboard(request):
 def monitor_detail(request, pk):
     monitor = get_object_or_404(Monitor, pk=pk)
     now = timezone.now()
+    check_now = _pending_check(request, monitor, now=now)
+    if check_now:
+        finished = _pending_check_result(monitor, check_now)
+        if finished:
+            # Done before the page loaded: say so instead of showing progress.
+            _forget_pending_check(request, monitor)
+            messages.success(request, f"Checked just now: {_summarize_check(finished)}.")
+            check_now = None
+        else:
+            check_now["elapsed_seconds"] = max(0, round((now - check_now["queued_at"]).total_seconds()))
     recent_checks = monitor.checks.select_related("agent")[:20]
     recent_incidents = monitor.incidents.all()[:10]
     range_key = request.GET.get("range", stats.DEFAULT_RANGE)
@@ -196,6 +206,7 @@ def monitor_detail(request, pk):
         "monitoring/monitor_detail.html",
         {
             "monitor": monitor,
+            "check_now": check_now,
             "recent_checks": recent_checks,
             "recent_incidents": recent_incidents,
             "uptime_30d": periods[-1]["uptime"],
@@ -292,20 +303,102 @@ def monitor_toggle(request, pk):
     return redirect(request.POST.get("next") or reverse("monitoring:monitor_detail", args=[monitor.pk]))
 
 
+# "Check now" remembers the queued check in the session, per monitor, so the detail
+# page can show its progress and reload itself once the result is recorded.
+CHECK_NOW_SESSION_KEY = "check_now"
+CHECK_NOW_FORGET_AFTER = timedelta(minutes=10)
+
+
+def _pending_check(request, monitor, *, now=None):
+    """The check queued with "Check now" for this monitor, or None."""
+    entry = request.session.get(CHECK_NOW_SESSION_KEY, {}).get(str(monitor.pk))
+    if not isinstance(entry, dict):
+        return None
+    try:
+        execution_id = uuid.UUID(str(entry.get("execution")))
+    except ValueError:
+        execution_id = None
+    queued_at = parse_datetime(str(entry.get("queued_at", "")))
+    if execution_id is None or queued_at is None or (now or timezone.now()) - queued_at > CHECK_NOW_FORGET_AFTER:
+        _forget_pending_check(request, monitor)
+        return None
+    return {"execution_id": execution_id, "queued_at": queued_at}
+
+
+def _forget_pending_check(request, monitor):
+    pending = request.session.get(CHECK_NOW_SESSION_KEY)
+    if isinstance(pending, dict) and pending.pop(str(monitor.pk), None) is not None:
+        request.session.modified = True
+
+
+def _pending_check_result(monitor, pending):
+    # Our own execution, or a check that was already running when the button was
+    # pressed (the queued one is then skipped): both are fresh results.
+    return (
+        CheckResult.objects.filter(monitor=monitor)
+        .filter(Q(execution_id=pending["execution_id"]) | Q(agent__isnull=True, checked_at__gte=pending["queued_at"]))
+        .order_by("-checked_at", "-pk")
+        .first()
+    )
+
+
+def _summarize_check(result):
+    parts = ["Up" if result.success else "Down"]
+    if result.status_code:
+        parts.append(str(result.status_code))
+    if not result.success and result.error_type:
+        parts.append(result.get_error_type_display())
+    if result.response_time_ms is not None:
+        parts.append(f"{result.response_time_ms} ms")
+    return " · ".join(parts)
+
+
 @otp_required
 @require_POST
 def monitor_check_now(request, pk):
     monitor = get_object_or_404(Monitor, pk=pk)
     if not monitor.enabled:
         messages.error(request, "Enable this monitor before checking it.")
+        return redirect("monitoring:monitor_detail", pk=monitor.pk)
+    execution_id = uuid.uuid4()
+    try:
+        check_monitor.delay(monitor.pk, str(execution_id))
+    except Exception:
+        messages.error(request, "The check could not be queued. Verify that Redis is available.")
     else:
-        try:
-            check_monitor.delay(monitor.pk, str(uuid.uuid4()))
-        except Exception:
-            messages.error(request, "The check could not be queued. Verify that Redis is available.")
-        else:
-            messages.success(request, "Check queued. Refresh shortly to see the result.")
+        pending = request.session.get(CHECK_NOW_SESSION_KEY)
+        if not isinstance(pending, dict):
+            pending = {}
+        pending[str(monitor.pk)] = {"execution": str(execution_id), "queued_at": timezone.now().isoformat()}
+        request.session[CHECK_NOW_SESSION_KEY] = pending
     return redirect("monitoring:monitor_detail", pk=monitor.pk)
+
+
+@otp_required
+def monitor_check_status(request, pk):
+    """Polled by check-progress.js while a "Check now" is in flight."""
+    monitor = get_object_or_404(Monitor, pk=pk)
+    now = timezone.now()
+    pending = _pending_check(request, monitor, now=now)
+    if pending is None:
+        return JsonResponse({"pending": False, "result": None})
+    result = _pending_check_result(monitor, pending)
+    if result is None:
+        running = bool(monitor.check_lock_until and monitor.check_lock_until > now)
+        return JsonResponse(
+            {
+                "pending": True,
+                "running": running,
+                "elapsed_seconds": round((now - pending["queued_at"]).total_seconds(), 1),
+            }
+        )
+    _forget_pending_check(request, monitor)
+    return JsonResponse(
+        {
+            "pending": False,
+            "result": {"success": result.success, "summary": _summarize_check(result)},
+        }
+    )
 
 
 @otp_required
