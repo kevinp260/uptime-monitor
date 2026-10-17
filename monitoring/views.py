@@ -1,11 +1,8 @@
-import json
-import re
 import uuid
 from datetime import timedelta
 
 from django.conf import settings
 from django.contrib import messages
-from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
 from django.db.models import Case, Count, IntegerField, Q, When
@@ -19,14 +16,14 @@ from django.views.decorators.http import require_POST
 from django_otp.decorators import otp_required
 
 from monitoring.forms import MonitorForm
-from monitoring.models import Agent, Incident, LocationStatus, Monitor, MonitorWarning, PushSubscription
+from kvn_notify.models import PushSubscription
+from monitoring.models import Agent, Incident, LocationStatus, Monitor, MonitorWarning
 from monitoring.services import charts, stats
 from monitoring.services.health_warnings import close_warnings_quietly
 from monitoring.services.state_machine import majority, stop_monitoring
-from monitoring.tasks import check_monitor, send_test_webpush
+from monitoring.tasks import check_monitor
 
 
-PUSH_KEY_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 def healthz(request):
@@ -363,95 +360,10 @@ def notification_settings(request):
         request,
         "monitoring/notification_settings.html",
         {
-            "subscriptions": PushSubscription.objects.filter(owner=request.user),
+            "subscriptions": PushSubscription.objects.filter(user=request.user).order_by("-active", "-updated_at"),
             "web_push_enabled": settings.WEB_PUSH_ENABLED,
-            "vapid_public_key": settings.VAPID_PUBLIC_KEY,
         },
     )
-
-
-def _json_body(request):
-    try:
-        payload = json.loads(request.body or b"{}")
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        raise ValidationError("Request body must be valid JSON.")
-    if not isinstance(payload, dict):
-        raise ValidationError("Request body must be a JSON object.")
-    return payload
-
-
-def _valid_push_key(value, *, maximum):
-    return (
-        isinstance(value, str)
-        and 1 <= len(value) <= maximum
-        and PUSH_KEY_PATTERN.fullmatch(value) is not None
-    )
-
-
-@otp_required
-@require_POST
-def push_subscription_create(request):
-    if not settings.WEB_PUSH_ENABLED:
-        return JsonResponse({"error": "Web Push is not configured."}, status=503)
-    try:
-        payload = _json_body(request)
-        endpoint = payload.get("endpoint", "")
-        keys = payload.get("keys", {})
-        p256dh = keys.get("p256dh", "") if isinstance(keys, dict) else ""
-        auth = keys.get("auth", "") if isinstance(keys, dict) else ""
-        if not isinstance(endpoint, str) or not endpoint or len(endpoint) > 4096:
-            raise ValidationError("A valid push endpoint is required.")
-        if not _valid_push_key(p256dh, maximum=512) or not _valid_push_key(auth, maximum=256):
-            raise ValidationError("The browser supplied invalid subscription keys.")
-
-        existing = PushSubscription.objects.filter(endpoint=endpoint).first()
-        if existing and existing.owner_id != request.user.pk:
-            return JsonResponse({"error": "This subscription belongs to another account."}, status=409)
-
-        subscription = existing or PushSubscription(owner=request.user, endpoint=endpoint)
-        subscription.p256dh = p256dh
-        subscription.auth = auth
-        subscription.active = True
-        subscription.disabled_at = None
-        subscription.last_seen_at = timezone.now()
-        subscription.user_agent = request.headers.get("User-Agent", "")[:500]
-        label = payload.get("device_label", "")
-        subscription.device_label = label.strip()[:120] if isinstance(label, str) else ""
-        subscription.full_clean()
-        subscription.save()
-    except ValidationError as exc:
-        message = exc.messages[0] if exc.messages else "Invalid push subscription."
-        return JsonResponse({"error": message}, status=400)
-    return JsonResponse({"status": "subscribed", "subscription_id": subscription.pk}, status=201)
-
-
-@otp_required
-@require_POST
-def push_subscription_delete(request):
-    try:
-        payload = _json_body(request)
-        endpoint = payload.get("endpoint", "")
-        if not isinstance(endpoint, str) or not endpoint:
-            raise ValidationError("A push endpoint is required.")
-    except ValidationError as exc:
-        return JsonResponse({"error": exc.messages[0]}, status=400)
-
-    updated = PushSubscription.objects.filter(owner=request.user, endpoint=endpoint, active=True).update(
-        active=False,
-        disabled_at=timezone.now(),
-    )
-    return JsonResponse({"status": "unsubscribed", "updated": bool(updated)})
-
-
-@otp_required
-@require_POST
-def push_notification_test(request):
-    if not settings.WEB_PUSH_ENABLED:
-        return JsonResponse({"error": "Web Push is not configured."}, status=503)
-    if not PushSubscription.objects.filter(owner=request.user, active=True).exists():
-        return JsonResponse({"error": "This account has no active push subscription."}, status=409)
-    send_test_webpush.delay(request.user.pk)
-    return JsonResponse({"status": "queued"}, status=202)
 
 
 AGENT_TOKEN_SESSION_KEY = "agent_token_once"

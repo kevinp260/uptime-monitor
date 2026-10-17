@@ -8,6 +8,7 @@ from django.utils import timezone
 from monitoring.models import CheckResult, Monitor
 from monitoring.services.checker import CheckOutcome
 from monitoring.tasks import check_monitor, cleanup_old_check_results
+from monitoring.tests.alerting import email_alerts
 from monitoring.tests.factories import create_monitor
 
 
@@ -32,12 +33,15 @@ class CheckTaskTests(TestCase):
         self.assertIsNone(monitor.check_lock_token)
         self.assertFalse(CheckResult.objects.exists())
 
+    @email_alerts
     def test_real_failure_updates_state_and_enqueues_persisted_event(self):
         monitor = create_monitor(current_state=Monitor.State.UP, failure_threshold=1)
         outcome = CheckOutcome(False, 502, 100, "HTTP_ERROR", "HTTP 502 Bad Gateway", monitor.url)
-        with patch("monitoring.tasks.check_http_monitor", return_value=outcome), patch(
-            "monitoring.tasks.send_notification_event.delay"
-        ) as notify:
+        with (
+            patch("monitoring.tasks.check_http_monitor", return_value=outcome),
+            patch("kvn_notify.tasks.send_deliveries.delay") as notify,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
             result = check_monitor.run(monitor.pk, str(uuid.uuid4()))
         monitor.refresh_from_db()
         self.assertEqual(result["state"], Monitor.State.DOWN)

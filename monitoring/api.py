@@ -183,16 +183,6 @@ def parse_result(item, now):
     return monitor_id, check_id, checked_at, outcome
 
 
-def _queue_notification(event_id):
-    from monitoring.tasks import send_notification_event
-
-    try:
-        send_notification_event.delay(event_id)
-    except Exception:
-        # The periodic dispatcher retries pending events, so a broker hiccup is not fatal.
-        logger.warning("could not queue notification event_id=%s; dispatcher will retry", event_id)
-
-
 @csrf_exempt
 @require_POST
 @agent_required
@@ -225,9 +215,8 @@ def agent_results(request):
         if update.duplicate:
             duplicates += 1
             continue
+        # Any DOWN/RECOVERY alert was queued by the state change and is sent after it commits.
         accepted += 1
-        if update.notification_event_id:
-            _queue_notification(update.notification_event_id)
 
     if rejected:
         logger.warning("agent results rejected agent_id=%s rejected=%s first_error=%s", agent.pk, len(rejected), rejected[0]["error"])

@@ -11,11 +11,11 @@ counter and ``last_*`` fields always mirror the built-in checker for display.
 
 from dataclasses import dataclass
 
-from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from monitoring.models import CheckResult, Incident, LocationStatus, Monitor, NotificationEvent
+from monitoring import alerts
+from monitoring.models import CheckResult, Incident, LocationStatus, Monitor
 
 
 @dataclass(frozen=True)
@@ -24,13 +24,10 @@ class StateUpdate:
     previous_state: str
     current_state: str
     incident_id: int | None = None
-    notification_event_id: int | None = None
+    # The alert queued by this check ("monitor.down" / "monitor.recovered"), if any.
+    alert: str | None = None
     duplicate: bool = False
     applied: bool = True
-
-
-def notification_provider():
-    return "webpush" if settings.WEB_PUSH_ENABLED else "email"
 
 
 def majority(location_count):
@@ -200,7 +197,7 @@ def record_check_outcome(monitor_id, execution_id, outcome, *, checked_at=None, 
     majority_down = len(down_locations) >= majority(len(voters))
 
     incident = None
-    event = None
+    alert = None
     if previous_state == Monitor.State.DOWN:
         incident = Incident.objects.select_for_update().filter(monitor=monitor, resolved_at__isnull=True).first()
         if not majority_down and any(s.state == Monitor.State.UP for s in voters):
@@ -222,11 +219,7 @@ def record_check_outcome(monitor_id, execution_id, outcome, *, checked_at=None, 
                         "recovery_response_time_ms",
                     ]
                 )
-                event, _ = NotificationEvent.objects.get_or_create(
-                    incident=incident,
-                    event_type=NotificationEvent.EventType.RECOVERY,
-                    provider=notification_provider(),
-                )
+                alert = alerts.queue_recovery_alert(incident)
         elif incident and outcome.success:
             incident.recovery_count = reporter.consecutive_successes
             incident.save(update_fields=["recovery_count"])
@@ -250,11 +243,7 @@ def record_check_outcome(monitor_id, execution_id, outcome, *, checked_at=None, 
     elif majority_down and not outcome.success:
         monitor.current_state = Monitor.State.DOWN
         incident = _incident_from_failure(monitor, outcome, checked_at, down_locations, reporter)
-        event, _ = NotificationEvent.objects.get_or_create(
-            incident=incident,
-            event_type=NotificationEvent.EventType.DOWN,
-            provider=notification_provider(),
-        )
+        alert = alerts.queue_down_alert(incident)
     elif outcome.success:
         monitor.current_state = Monitor.State.UP
 
@@ -276,7 +265,7 @@ def record_check_outcome(monitor_id, execution_id, outcome, *, checked_at=None, 
         previous_state=previous_state,
         current_state=monitor.current_state,
         incident_id=incident.pk if incident else None,
-        notification_event_id=event.pk if event else None,
+        alert=alert,
     )
 
 
@@ -299,11 +288,7 @@ def stop_monitoring(monitor_id, *, now=None):
         incident.resolved_at = max(now, incident.started_at)
         incident.monitoring_stopped = True
         incident.save(update_fields=["resolved_at", "monitoring_stopped"])
-        NotificationEvent.objects.filter(
-            incident=incident,
-            event_type=NotificationEvent.EventType.DOWN,
-            status__in=[NotificationEvent.Status.PENDING, NotificationEvent.Status.FAILED],
-        ).update(status=NotificationEvent.Status.CANCELLED, claimed_until=None)
+        alerts.cancel_down_alert(incident)
     LocationStatus.objects.filter(monitor=monitor).update(
         state=Monitor.State.UNKNOWN,
         consecutive_failures=0,
