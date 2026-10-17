@@ -3,7 +3,7 @@ celery[redis]==5.6.3
 django-two-factor-auth==1.18.1
 httpx==0.28.1
 # Pinned to a reviewed commit until kvn-notify 0.1.0 is on PyPI.
-kvn-notify @ https://github.com/kevinp260/kvn-notify/archive/c5882e35598d347e554bdc3ae6f04785b0514d59.tar.gz
+kvn-notify @ https://github.com/kevinp260/kvn-notify/archive/c4ee87b715453418c7a96cb0e6980a485a51767f.tar.gz
 psycopg[binary]==3.3.4
 pywebpush==2.5.0
 whitenoise==6.12.0
