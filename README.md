@@ -43,13 +43,13 @@ Phone/browser -> Tailscale HTTPS -> 127.0.0.1:8080 Nginx -> Gunicorn -> PostgreS
                                                         |
 Celery Beat -> due dispatcher -> Redis -> Celery worker -> target URLs
                                                  |
-                           state/incident/outbox -> Web Push -> email fallback
+                           state/incident -> kvn-notify queue -> Web Push -> email fallback
 
 Go agents on other servers (optional, over Tailscale)
   -> fetch the monitor list, check target URLs, post results -> same state machine
 ```
 
-Beat asks for due monitors every 60 seconds. The dispatcher atomically advances each monitor's persisted `next_check_at` and enqueues one task per monitor. A database-backed, expiring execution claim prevents overlapping requests for the same monitor. The state machine writes the check result, counters, incident, and notification event in one transaction. SMTP happens afterward, never inside the monitor transaction.
+Beat asks for due monitors every 60 seconds. The dispatcher atomically advances each monitor's persisted `next_check_at` and enqueues one task per monitor. A database-backed, expiring execution claim prevents overlapping requests for the same monitor. The state machine writes the check result, counters and incident, and queues the alert with [kvn-notify](https://github.com/kevinp260/kvn-notify), in one transaction. Push and SMTP happen afterward in the worker, never inside the monitor transaction.
 
 The pinned deployment stack uses Django 5.2 LTS, Celery 5.6, PostgreSQL 18, Redis 8.2, Gunicorn, and WhiteNoise. Gunicorn is published only on host loopback. PostgreSQL and Redis have no published host ports in Compose. Tailscale access is an additional network boundary, not a replacement for the application's password, OTP, CSRF, and HTTPS protections.
 
@@ -240,13 +240,15 @@ Status strips use three cues so they are readable without colour: healthy cells 
 
 ## Web Push and SMTP fallback
 
-When Web Push is enabled, each DOWN, RECOVERY, warning or warning-cleared event first attempts every active subscription. If at least one push service accepts the message, the event is complete and email is not sent. If there are no subscriptions or every attempt fails, the push event is terminally marked `FALLBACK` and one idempotent email event is queued. A `404` or `410` response from a push service deactivates that browser subscription. Delivery logs identify database rows, never endpoints or browser key material.
+Alerts are delivered by [kvn-notify](https://github.com/kevinp260/kvn-notify), declared in `monitoring/notification_types.py` and queued from `monitoring/alerts.py`. When Web Push is enabled, each DOWN, RECOVERY, warning or warning-cleared alert is pushed to every active device. If at least one push service accepts it, email is not sent. If there are no devices, or every device fails, one email goes to `ALERT_EMAIL_TO`. Temporary push errors are retried after 1, 2, 4 and 8 minutes before counting as failed. A `404` or `410` response from a push service deactivates that device. Without Web Push, alerts go straight to email.
+
+Every alert and each delivery attempt is visible in Django admin under **Notifications**, with its status and last error. The **Retry the selected deliveries now** action queues failed ones again. Sent records are deleted after 90 days.
+
+The status bar badge on phones is `static/icons/uptime-badge-96.png`, a white symbol on transparency; `python manage.py check` warns if it is ever replaced with an image Android would show as a white square.
 
 Push messages contain only the monitor name, state, a concise cause/duration, and a private in-app path. They do not contain Python tracebacks or credentials. The private VAPID key lives only in `.env`; the public key is intentionally sent to the browser. If VAPID keys are changed, existing browser subscriptions should be disabled and registered again.
 
 SMTP remains the required fallback. Configure these values in `.env`:
-
-Configure these values in `.env`:
 
 ```env
 EMAIL_ENABLED=true
@@ -258,6 +260,9 @@ EMAIL_HOST_USER=monitor@example.com
 EMAIL_HOST_PASSWORD=replace-me
 EMAIL_FROM=monitor@example.com
 ALERT_EMAIL_TO=owner@example.com,second-owner@example.com
+# The dashboard's public address, for the button in alert emails.
+# Defaults to the first CSRF_TRUSTED_ORIGINS entry.
+SITE_URL=https://monitor.example.com
 ```
 
 Use TLS or SSL, never both. Alert recipients may be comma-separated. An email delivery error does not roll back or reopen an incident. The persisted email event is marked failed and retried by the periodic dispatcher with bounded exponential backoff. Logs contain IDs and errors, not SMTP credentials.
@@ -356,7 +361,7 @@ If the target database does not yet contain the schema, add `--create` and conne
 
 ## Data retention
 
-`CHECK_RESULT_RETENTION_DAYS=90` controls raw check-result retention. A daily Celery task deletes only older check results. Incidents, monitors, users, and notification events are not deleted by this cleanup.
+`CHECK_RESULT_RETENTION_DAYS=90` controls raw check-result retention. A daily Celery task deletes only older check results. Incidents, monitors and users are not deleted by this cleanup. Alert delivery records are kept for 90 days by kvn-notify.
 
 The UI's uptime percentage is explicitly check-based (`successful checks / total checks`) and is not millisecond-accurate availability accounting.
 
@@ -381,9 +386,9 @@ The suite covers healthy checks, temporary and confirmed failures, continued out
 - **Check now says it cannot queue:** Redis is unavailable or `REDIS_URL` is wrong.
 - **Checks show DNS_ERROR:** the message says which kind. *Name not found* means the domain has no such record: check the URL and the domain's DNS. *No answer from the DNS server* means the lookup itself failed; it was already retried once after a second. The worker uses public DNS services (1.1.1.1, 9.9.9.9, 8.8.8.8, set under `dns:` for `worker` in `compose.yml`) rather than the VPS provider's, because provider resolvers occasionally leave lookups unanswered. Public DNS cannot resolve Tailscale `*.ts.net` names: if a monitor needs one, remove those lines and instead set global nameservers (and "Override local DNS") in the Tailscale admin console, which affects every device on the tailnet.
 - **Checks show INVALID_URL:** inspect the URL and DNS answers. A public hostname resolving to any private/reserved address is blocked unless private targets are enabled.
-- **No email:** inspect failed `NotificationEvent` rows in Django admin and worker logs. Verify `EMAIL_ENABLED`, recipients, TLS/SSL choice, SMTP firewall egress, and provider credentials.
+- **No email:** inspect failed deliveries under **Notifications** in Django admin and the worker logs. Verify `EMAIL_ENABLED`, recipients, TLS/SSL choice, SMTP firewall egress, and provider credentials.
 - **No push prompt:** use the private HTTPS Tailscale URL, check browser support and site permission, and make sure the PWA was not installed from the old public origin.
-- **Test push is queued but never arrives:** inspect worker logs by subscription ID, confirm outbound HTTPS/DNS, then disable and re-enable notifications on that device. Email fallback applies to incident transitions, not the manual test button.
+- **Test push is queued but never arrives:** inspect the delivery under **Notifications** in Django admin and the worker logs, confirm outbound HTTPS/DNS, then disable and re-enable notifications on that device. Email fallback applies to incident transitions, not the manual test button.
 - **CSRF or DisallowedHost errors:** ensure both the public hostname and exact Tailscale HTTPS hostname/origin are in `ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS`, then recreate the web container.
 - **Private URL does not open:** verify the client is connected to the same tailnet, `tailscale serve status` points to `127.0.0.1:8080`, Nginx listens there, and the tailnet access policy permits the device.
 - **Public dashboard is visible:** stop and fix Nginx immediately. The public `/`, `/admin/`, `/account/`, static, manifest, and service-worker paths must all return 404; only exact `/healthz` and ACME validation are public.
