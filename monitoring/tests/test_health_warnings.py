@@ -6,10 +6,12 @@ from django.core import mail
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
-from monitoring.models import CheckResult, MonitorWarning, NotificationEvent
+from kvn_notify.models import Delivery
+from monitoring.models import CheckResult, MonitorWarning
 from monitoring.services.checker import CheckOutcome
 from monitoring.services.health_warnings import evaluate_health_warnings
-from monitoring.tasks import check_monitor, send_notification_event
+from monitoring.tasks import check_monitor
+from monitoring.tests.alerting import WARNING, WARNING_CLEARED, alert_types, alerts, email_alerts, send_queued_alerts
 from monitoring.tests.factories import create_monitor
 
 
@@ -50,6 +52,7 @@ def add_checks(monitor, times_ms, *, end=None, step=timedelta(minutes=5), succes
     CheckResult.objects.bulk_create(rows)
 
 
+@email_alerts
 @override_settings(SSL_EXPIRY_WARNING_DAYS=14, WEB_PUSH_ENABLED=False)
 class CertificateExpiryTests(TestCase):
     def setUp(self):
@@ -64,25 +67,20 @@ class CertificateExpiryTests(TestCase):
 
     def test_expiring_certificate_warns_once(self):
         first = evaluate_health_warnings(self.monitor.pk, healthy(tls_days=9))
-        self.assertEqual(len(first), 1)
-        event = NotificationEvent.objects.get(pk=first[0])
-        self.assertEqual(event.event_type, NotificationEvent.EventType.WARNING)
-        self.assertIsNone(event.incident_id)
+        self.assertEqual(first, [WARNING])
+        self.assertEqual(alerts(WARNING).get().data, {"warning_id": MonitorWarning.objects.get().pk})
         warning = MonitorWarning.objects.get()
         self.assertEqual(warning.kind, MonitorWarning.Kind.SSL_EXPIRY)
         self.assertIn("expires in 8 days", warning.detail)  # 9 days minus a moment rounds down
 
         self.assertEqual(evaluate_health_warnings(self.monitor.pk, healthy(tls_days=8)), [])
         self.assertEqual(MonitorWarning.objects.count(), 1)
-        self.assertEqual(NotificationEvent.objects.count(), 1)
+        self.assertEqual(alerts().count(), 1)
 
     def test_renewal_clears_the_warning_and_notifies(self):
         evaluate_health_warnings(self.monitor.pk, healthy(tls_days=5))
         cleared = evaluate_health_warnings(self.monitor.pk, healthy(tls_days=89))
-        self.assertEqual(len(cleared), 1)
-        self.assertEqual(
-            NotificationEvent.objects.get(pk=cleared[0]).event_type, NotificationEvent.EventType.WARNING_CLEARED
-        )
+        self.assertEqual(cleared, [WARNING_CLEARED])
         warning = MonitorWarning.objects.get()
         self.assertIsNotNone(warning.resolved_at)
 
@@ -98,17 +96,16 @@ class CertificateExpiryTests(TestCase):
         self.assertEqual(evaluate_health_warnings(self.monitor.pk, failed), [])
         self.assertFalse(MonitorWarning.objects.exists())
 
-    @override_settings(**EMAIL)
     def test_expiry_and_renewal_emails(self):
-        [opened] = evaluate_health_warnings(self.monitor.pk, healthy(tls_days=6))
-        self.assertEqual(send_notification_event.run(opened)["status"], "sent")
+        evaluate_health_warnings(self.monitor.pk, healthy(tls_days=6))
+        self.assertEqual(send_queued_alerts().sent, 1)
         self.assertTrue(mail.outbox[0].subject.startswith("[SSL EXPIRING] Example — "))
         self.assertIn("Certificate host: example.com", mail.outbox[0].body)
-        [cleared] = evaluate_health_warnings(self.monitor.pk, healthy(tls_days=90))
-        send_notification_event.run(cleared)
+        evaluate_health_warnings(self.monitor.pk, healthy(tls_days=90))
+        send_queued_alerts()
         self.assertEqual(mail.outbox[1].subject, "[SSL RENEWED] Example")
-        # Idempotent: a retry of a sent event sends nothing.
-        self.assertEqual(send_notification_event.run(opened)["status"], "skipped")
+        # Nothing is sent twice.
+        self.assertEqual(send_queued_alerts().processed, 0)
         self.assertEqual(len(mail.outbox), 2)
 
 
@@ -186,28 +183,31 @@ class SlowResponseTests(TestCase):
         self.assertEqual(self.run_window([900] * 5), [])
         self.assertIsNotNone(MonitorWarning.objects.get().resolved_at)
 
-    @override_settings(**EMAIL)
+    @email_alerts
     def test_slow_and_recovered_emails(self):
-        [opened] = self.run_window([900] * 5)
-        send_notification_event.run(opened)
+        self.assertEqual(self.run_window([900] * 5), [WARNING])
+        send_queued_alerts()
         self.assertEqual(mail.outbox[0].subject, "[SLOW] Example — 900 ms")
         self.assertIn("Usual (7-day median): 100 ms", mail.outbox[0].body)
-        [cleared] = self.run_window([100] * 5)
-        send_notification_event.run(cleared)
+        self.assertEqual(self.run_window([100] * 5), [WARNING_CLEARED])
+        send_queued_alerts()
         self.assertEqual(mail.outbox[1].subject, "[SPEED NORMAL] Example")
 
 
+@email_alerts
 @override_settings(WEB_PUSH_ENABLED=False)
 class TaskIntegrationTests(TestCase):
     def test_check_task_queues_warning_notifications(self):
         monitor = create_monitor(current_state="UP")
-        with patch("monitoring.tasks.check_http_monitor", return_value=healthy(tls_days=3)), patch(
-            "monitoring.tasks.send_notification_event.delay"
-        ) as delay:
+        with (
+            patch("monitoring.tasks.check_http_monitor", return_value=healthy(tls_days=3)),
+            patch("kvn_notify.tasks.send_deliveries.delay") as delay,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
             check_monitor.run(monitor.pk, str(uuid.uuid4()))
-        event = NotificationEvent.objects.get()
-        delay.assert_called_once_with(event.pk)
-        self.assertEqual(event.warning.kind, MonitorWarning.Kind.SSL_EXPIRY)
+        delay.assert_called_once()
+        self.assertEqual(alert_types(), [WARNING])
+        self.assertEqual(MonitorWarning.objects.get().kind, MonitorWarning.Kind.SSL_EXPIRY)
 
     def test_warning_evaluation_errors_never_break_checks(self):
         monitor = create_monitor(current_state="UP")
@@ -218,18 +218,25 @@ class TaskIntegrationTests(TestCase):
         self.assertEqual(result["state"], "UP")
         self.assertEqual(CheckResult.objects.count(), 1)
 
-    @override_settings(**EMAIL)
     def test_web_push_failure_falls_back_to_email_for_warnings(self):
+        from django.conf import settings
+        from django.contrib.auth import get_user_model
+        from pywebpush import WebPushException
+
+        from kvn_notify.models import PushSubscription
+
+        user = get_user_model().objects.create_user("owner")
+        PushSubscription.objects.create(user=user, endpoint="https://push.example.test/x", p256dh="k", auth="a")
         monitor = create_monitor(current_state="UP")
-        with override_settings(WEB_PUSH_ENABLED=True, VAPID_PUBLIC_KEY="x", VAPID_PRIVATE_KEY="x", VAPID_SUBJECT="mailto:a@b.c"):
-            [event_id] = evaluate_health_warnings(monitor.pk, healthy(tls_days=2))
-            with patch("monitoring.tasks.send_notification_event.delay") as delay:
-                with self.captureOnCommitCallbacks(execute=True):
-                    result = send_notification_event.run(event_id)
-        self.assertEqual(result["status"], "fallback")
-        email_event = NotificationEvent.objects.get(provider="email")
-        self.assertEqual(email_event.warning_id, NotificationEvent.objects.get(pk=event_id).warning_id)
-        delay.assert_called_once_with(email_event.pk)
+        push_on = {**settings.KVN_NOTIFY, "VAPID_PRIVATE_KEY": "x", "VAPID_SUBJECT": "mailto:a@b.c",
+                   "VALIDATE_PUSH_ENDPOINTS": False}
+        failed = WebPushException("server error", response=type("R", (), {"status_code": 403, "text": ""})())
+        with override_settings(WEB_PUSH_ENABLED=True, KVN_NOTIFY=push_on), patch("pywebpush.webpush", side_effect=failed):
+            evaluate_health_warnings(monitor.pk, healthy(tls_days=2))
+            send_queued_alerts()
+            send_queued_alerts()
+        self.assertEqual([m.to for m in mail.outbox], [["owner@example.com"]])
+        self.assertTrue(mail.outbox[0].subject.startswith("[SSL EXPIRING]"))
 
 
 @override_settings(
@@ -272,8 +279,8 @@ class SettingsChangeTests(TestCase):
 
     def open_slow_warning(self):
         add_checks(self.monitor, [900] * 5, end=timezone.now() - timedelta(minutes=1), step=timedelta(seconds=10))
-        [event_id] = evaluate_health_warnings(self.monitor.pk, healthy(ms=900))
-        return MonitorWarning.objects.get(), NotificationEvent.objects.get(pk=event_id)
+        self.assertEqual(evaluate_health_warnings(self.monitor.pk, healthy(ms=900)), [WARNING])
+        return MonitorWarning.objects.get(), Delivery.objects.get(notification__type=WARNING)
 
     def test_new_url_gets_a_fresh_speed_baseline(self):
         evaluate_health_warnings(self.monitor.pk, healthy(ms=100))
@@ -288,15 +295,15 @@ class SettingsChangeTests(TestCase):
         self.assertFalse(MonitorWarning.objects.exists())  # not compared with the old 100 ms
 
     def test_turning_slow_alerts_off_closes_the_warning_and_cancels_its_alert(self):
-        warning, event = self.open_slow_warning()
+        warning, delivery = self.open_slow_warning()
         self.edit(slow_alerts_enabled=None)
         warning.refresh_from_db()
-        event.refresh_from_db()
+        delivery.refresh_from_db()
         self.assertIsNotNone(warning.resolved_at)
-        self.assertEqual(event.status, NotificationEvent.Status.CANCELLED)
-        self.assertEqual(send_notification_event.run(event.pk)["status"], "skipped")
+        self.assertEqual(delivery.status, Delivery.Status.CANCELLED)
+        self.assertEqual(send_queued_alerts().processed, 0)
         self.assertEqual(len(mail.outbox), 0)
-        self.assertFalse(NotificationEvent.objects.filter(event_type="WARNING_CLEARED").exists())
+        self.assertFalse(alerts(WARNING_CLEARED).exists())
 
     def test_disabling_the_monitor_closes_all_its_warnings(self):
         from django.urls import reverse
@@ -307,9 +314,11 @@ class SettingsChangeTests(TestCase):
         self.assertIsNotNone(warning.resolved_at)
 
     def test_stale_opening_alert_is_not_sent(self):
-        warning, event = self.open_slow_warning()
-        MonitorWarning.objects.filter(pk=warning.pk).update(resolved_at=timezone.now())  # e.g. fixed while email was failing
-        self.assertEqual(send_notification_event.run(event.pk)["status"], "skipped")
-        event.refresh_from_db()
-        self.assertEqual(event.status, NotificationEvent.Status.CANCELLED)
-        self.assertEqual(len(mail.outbox), 0)
+        warning, delivery = self.open_slow_warning()
+        # Fast again before the opening alert went out (e.g. while email was failing).
+        add_checks(self.monitor, [100] * 5, end=timezone.now(), step=timedelta(seconds=5))
+        self.assertEqual(evaluate_health_warnings(self.monitor.pk, healthy(ms=100)), [WARNING_CLEARED])
+        delivery.refresh_from_db()
+        self.assertEqual(delivery.status, Delivery.Status.CANCELLED)
+        send_queued_alerts()
+        self.assertEqual([m.subject for m in mail.outbox], ["[SPEED NORMAL] Example"])

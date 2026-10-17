@@ -7,8 +7,6 @@ from .models import (
     LocationStatus,
     Monitor,
     MonitorWarning,
-    NotificationEvent,
-    PushSubscription,
 )
 
 
@@ -53,18 +51,3 @@ class IncidentAdmin(admin.ModelAdmin):
 class MonitorWarningAdmin(admin.ModelAdmin):
     list_display = ("id", "monitor", "kind", "opened_at", "resolved_at", "observed_ms", "certificate_expires_at")
     list_filter = ("kind", "resolved_at")
-
-
-@admin.register(NotificationEvent)
-class NotificationEventAdmin(admin.ModelAdmin):
-    list_display = ("incident", "warning", "event_type", "provider", "status", "attempts", "sent_at")
-    list_filter = ("event_type", "provider", "status")
-    readonly_fields = ("created_at", "attempted_at", "sent_at")
-
-
-@admin.register(PushSubscription)
-class PushSubscriptionAdmin(admin.ModelAdmin):
-    list_display = ("id", "owner", "device_label", "active", "last_seen_at", "disabled_at")
-    list_filter = ("active",)
-    search_fields = ("owner__username", "device_label")
-    readonly_fields = ("endpoint", "p256dh", "auth", "user_agent", "created_at", "updated_at")

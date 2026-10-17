@@ -13,9 +13,9 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from monitoring.models import CheckResult, Monitor, MonitorWarning, NotificationEvent
+from monitoring import alerts
+from monitoring.models import CheckResult, Monitor, MonitorWarning
 
-from .state_machine import notification_provider
 from .stats import compute_latency_baseline, slow_threshold_for
 
 
@@ -27,13 +27,11 @@ BASELINE_REFRESH = timedelta(hours=1)
 SLOW_CLEAR_RATIO = 0.8
 
 
-def _queue(warning, event_type):
-    event, _ = NotificationEvent.objects.get_or_create(
-        warning=warning,
-        event_type=event_type,
-        provider=notification_provider(),
-    )
-    return event.pk
+def _close_quietly(warning, now):
+    """Resolve without an all-clear; an opening alert not sent yet is stale now."""
+    warning.resolved_at = now
+    warning.save(update_fields=["resolved_at"])
+    alerts.cancel_warning_alerts([warning.pk])
 
 
 def _open_warning(monitor, kind):
@@ -76,8 +74,7 @@ def evaluate_ssl(monitor, outcome, *, now):
     if expires_at is None:
         # No longer served over HTTPS (or the URL changed); close quietly.
         if warning:
-            warning.resolved_at = now
-            warning.save(update_fields=["resolved_at"])
+            _close_quietly(warning, now)
         return []
 
     expiring = expires_at - now <= timedelta(days=settings.SSL_EXPIRY_WARNING_DAYS)
@@ -97,7 +94,7 @@ def evaluate_ssl(monitor, outcome, *, now):
             outcome.tls_host,
             expires_at.isoformat(),
         )
-        return [_queue(warning, NotificationEvent.EventType.WARNING)]
+        return [alerts.queue_warning_alert(warning)]
     if expiring and warning:
         if warning.certificate_expires_at != expires_at:
             warning.certificate_expires_at = expires_at
@@ -111,7 +108,7 @@ def evaluate_ssl(monitor, outcome, *, now):
         warning.certificate_host = outcome.tls_host
         warning.save(update_fields=["resolved_at", "certificate_expires_at", "certificate_host"])
         logger.info("certificate renewed monitor_id=%s warning_id=%s", monitor.pk, warning.pk)
-        return [_queue(warning, NotificationEvent.EventType.WARNING_CLEARED)]
+        return [alerts.queue_warning_cleared(warning)]
     return []
 
 
@@ -119,8 +116,7 @@ def evaluate_slow(monitor, *, now):
     warning = _open_warning(monitor, MonitorWarning.Kind.SLOW_RESPONSE)
     if not monitor.slow_alerts_enabled:
         if warning:
-            warning.resolved_at = now
-            warning.save(update_fields=["resolved_at"])
+            _close_quietly(warning, now)
         return []
 
     refresh_baseline_if_stale(monitor, now=now)
@@ -128,8 +124,7 @@ def evaluate_slow(monitor, *, now):
     if threshold is None:
         # Not enough history yet and no fixed threshold configured.
         if warning:
-            warning.resolved_at = now
-            warning.save(update_fields=["resolved_at"])
+            _close_quietly(warning, now)
         return []
 
     recent_checks = CheckResult.objects.filter(monitor=monitor, agent__isnull=True)
@@ -167,13 +162,13 @@ def evaluate_slow(monitor, *, now):
             median_ms,
             threshold,
         )
-        return [_queue(warning, NotificationEvent.EventType.WARNING)]
+        return [alerts.queue_warning_alert(warning)]
     if warning is not None and median_ms <= threshold * SLOW_CLEAR_RATIO:
         warning.resolved_at = now
         warning.observed_ms = median_ms
         warning.save(update_fields=["resolved_at", "observed_ms"])
         logger.info("monitor speed normal monitor_id=%s warning_id=%s median_ms=%s", monitor.pk, warning.pk, median_ms)
-        return [_queue(warning, NotificationEvent.EventType.WARNING_CLEARED)]
+        return [alerts.queue_warning_cleared(warning)]
     if warning is not None and warning.observed_ms != median_ms:
         warning.observed_ms = median_ms
         warning.save(update_fields=["observed_ms"])
@@ -182,7 +177,7 @@ def evaluate_slow(monitor, *, now):
 
 @transaction.atomic
 def evaluate_health_warnings(monitor_id, outcome, *, now=None):
-    """Open/close warnings after a recorded check. Returns notification event ids to send."""
+    """Open/close warnings after a recorded check. Returns the alerts queued (sent after commit)."""
     now = now or timezone.now()
     monitor = Monitor.objects.select_for_update().filter(pk=monitor_id).first()
     if monitor is None or not outcome.success:
@@ -204,17 +199,9 @@ def close_warnings_quietly(monitor, kinds=None, *, now=None):
     if not ids:
         return 0
     MonitorWarning.objects.filter(pk__in=ids).update(resolved_at=now)
-    cancel_unsent_warning_events(ids)
+    alerts.cancel_warning_alerts(ids)
     logger.info("warnings closed by settings change monitor_id=%s warning_ids=%s", monitor.pk, ids)
     return len(ids)
-
-
-def cancel_unsent_warning_events(warning_ids):
-    return NotificationEvent.objects.filter(
-        warning_id__in=warning_ids,
-        event_type=NotificationEvent.EventType.WARNING,
-        status__in=[NotificationEvent.Status.PENDING, NotificationEvent.Status.FAILED],
-    ).update(status=NotificationEvent.Status.CANCELLED, claimed_until=None)
 
 
 def apply_settings_change(monitor, *, url_changed, previous_slow_alerts_enabled, now=None):

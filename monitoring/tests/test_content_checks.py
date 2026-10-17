@@ -12,7 +12,7 @@ from django.core import mail
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 
-from monitoring.models import CheckResult, Incident, Monitor, NotificationEvent
+from monitoring.models import CheckResult, Incident, Monitor
 from monitoring.services.checker import check_http_monitor
 from monitoring.services.content_checks import (
     JS_SHELL_HINT,
@@ -23,7 +23,7 @@ from monitoring.services.content_checks import (
     parse_json_path,
 )
 from monitoring.services.state_machine import record_check_outcome
-from monitoring.tasks import send_notification_event
+from monitoring.tests.alerting import send_queued_alerts
 from monitoring.tests.factories import create_monitor, force_otp_login
 
 
@@ -242,7 +242,7 @@ class ContentOutageTests(TestCase):
         record_check_outcome(monitor.pk, uuid.uuid4(), failed)
         incident = Incident.objects.get()
         self.assertEqual(incident.initial_error_type, "CONTENT_ERROR")
-        send_notification_event.run(NotificationEvent.objects.get().pk)
+        send_queued_alerts()
         self.assertEqual(mail.outbox[0].subject, "[DOWN] Example — content check failed")
         self.assertIn('Error: Expected text "Sign in" not found', mail.outbox[0].body)
 
