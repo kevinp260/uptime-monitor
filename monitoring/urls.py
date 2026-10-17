@@ -13,6 +13,7 @@ urlpatterns = [
     path("monitors/<int:pk>/delete/", views.monitor_delete, name="monitor_delete"),
     path("monitors/<int:pk>/toggle/", views.monitor_toggle, name="monitor_toggle"),
     path("monitors/<int:pk>/check/", views.monitor_check_now, name="monitor_check_now"),
+    path("monitors/<int:pk>/check/status/", views.monitor_check_status, name="monitor_check_status"),
     path("monitors/<int:pk>/checks/", views.check_history, name="check_history"),
     path("incidents/", views.incident_history, name="incident_history"),
     path("notifications/", views.notification_settings, name="notification_settings"),

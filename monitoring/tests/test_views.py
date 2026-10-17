@@ -1,10 +1,12 @@
+from datetime import timedelta
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
-from monitoring.models import Monitor
+from monitoring.models import CheckResult, Monitor
 from monitoring.tests.factories import create_monitor, force_otp_login
 
 
@@ -141,6 +143,82 @@ class ViewTests(TestCase):
             response = self.client.post(reverse("monitoring:monitor_check_now", args=[monitor.pk]))
         self.assertRedirects(response, reverse("monitoring:monitor_detail", args=[monitor.pk]))
         delay.assert_called_once()
+
+    def _check_now(self, monitor):
+        with patch("monitoring.views.check_monitor.delay") as delay:
+            response = self.client.post(reverse("monitoring:monitor_check_now", args=[monitor.pk]), follow=True)
+        return response, delay.call_args.args[1]
+
+    def test_check_now_shows_progress_until_the_result_is_recorded(self):
+        force_otp_login(self.client, self.user)
+        monitor = create_monitor()
+        response, execution_id = self._check_now(monitor)
+        self.assertContains(response, 'id="check-progress"')
+        self.assertContains(response, "check-progress.js")
+        self.assertContains(response, "Checking…")
+        self.assertNotContains(response, "data-autorefresh")  # the progress script reloads instead
+
+        status_url = reverse("monitoring:monitor_check_status", args=[monitor.pk])
+        status = self.client.get(status_url).json()
+        self.assertTrue(status["pending"])
+        self.assertFalse(status["running"])
+
+        Monitor.objects.filter(pk=monitor.pk).update(check_lock_until=timezone.now() + timedelta(seconds=30))
+        self.assertTrue(self.client.get(status_url).json()["running"])
+
+        CheckResult.objects.create(
+            monitor=monitor, execution_id=execution_id, success=True, status_code=200, response_time_ms=132
+        )
+        status = self.client.get(status_url).json()
+        self.assertEqual(status, {"pending": False, "result": {"success": True, "summary": "Up · 200 · 132 ms"}})
+
+        # Finished: the reload shows the normal page again.
+        response = self.client.get(reverse("monitoring:monitor_detail", args=[monitor.pk]))
+        self.assertNotContains(response, 'id="check-progress"')
+        self.assertContains(response, 'data-autorefresh="60"')
+
+    def test_check_now_finished_before_the_page_loaded(self):
+        force_otp_login(self.client, self.user)
+        monitor = create_monitor()
+        with patch("monitoring.views.check_monitor.delay") as delay:
+            delay.side_effect = lambda pk, execution: CheckResult.objects.create(
+                monitor_id=pk,
+                execution_id=execution,
+                success=False,
+                status_code=503,
+                error_type=CheckResult.ErrorType.HTTP_ERROR,
+                response_time_ms=80,
+            )
+            response = self.client.post(reverse("monitoring:monitor_check_now", args=[monitor.pk]), follow=True)
+        self.assertNotContains(response, 'id="check-progress"')
+        self.assertContains(response, "Checked just now: Down · 503 · HTTP error · 80 ms.")
+
+    def test_check_now_counts_a_check_that_was_already_running(self):
+        force_otp_login(self.client, self.user)
+        monitor = create_monitor()
+        self._check_now(monitor)
+        # The queued check was skipped because a scheduled one held the lock; its result counts.
+        CheckResult.objects.create(monitor=monitor, success=True, status_code=200, response_time_ms=90)
+        status = self.client.get(reverse("monitoring:monitor_check_status", args=[monitor.pk])).json()
+        self.assertFalse(status["pending"])
+        self.assertTrue(status["result"]["success"])
+
+    def test_check_now_progress_is_forgotten_after_a_while(self):
+        force_otp_login(self.client, self.user)
+        monitor = create_monitor()
+        self._check_now(monitor)
+        later = timezone.now() + timedelta(minutes=11)
+        with patch("monitoring.views.timezone.now", return_value=later):
+            response = self.client.get(reverse("monitoring:monitor_detail", args=[monitor.pk]))
+        self.assertNotContains(response, 'id="check-progress"')
+        status = self.client.get(reverse("monitoring:monitor_check_status", args=[monitor.pk])).json()
+        self.assertEqual(status, {"pending": False, "result": None})
+
+    def test_check_status_requires_two_factor(self):
+        monitor = create_monitor()
+        self.client.force_login(self.user)
+        response = self.client.get(reverse("monitoring:monitor_check_status", args=[monitor.pk]))
+        self.assertEqual(response.status_code, 302)
 
     def test_toggle_requires_post(self):
         force_otp_login(self.client, self.user)

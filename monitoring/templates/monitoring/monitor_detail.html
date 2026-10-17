@@ -1,7 +1,8 @@
 {% extends "monitoring/base.html" %}
 {% load monitoring_tags %}
 {% block title %}{{ monitor.name }} · Uptime Monitor{% endblock %}
-{% block body_attrs %} data-autorefresh="60"{% endblock %}
+{% load static %}
+{% block body_attrs %}{% if not check_now %} data-autorefresh="60"{% endif %}{% endblock %}
 {% block content %}
 <main class="container">
   <header class="page-header detail-header">
@@ -11,12 +12,26 @@
       <a class="url-link" href="{{ monitor.url }}" rel="noreferrer" target="_blank">{{ monitor.url }} {% include "monitoring/_icon.html" with name="external-link" %}</a>
     </div>
     <div class="actions">
-      <form method="post" action="{% url 'monitoring:monitor_check_now' monitor.pk %}">{% csrf_token %}<button class="button button-primary" type="submit" {% if not monitor.enabled %}disabled{% endif %}>{% include "monitoring/_icon.html" with name="refresh-cw" %} Check now</button></form>
+      <form method="post" action="{% url 'monitoring:monitor_check_now' monitor.pk %}" data-check-now-form>{% csrf_token %}<button class="button button-primary" type="submit" {% if not monitor.enabled or check_now %}disabled{% endif %}>{% if check_now %}{% include "monitoring/_icon.html" with name="refresh-cw" extra_class="icon-spin" %} Checking…{% else %}{% include "monitoring/_icon.html" with name="refresh-cw" %} Check now{% endif %}</button></form>
       <a class="button" href="{% url 'monitoring:monitor_edit' monitor.pk %}">{% include "monitoring/_icon.html" with name="pencil" %} Edit</a>
       <form method="post" action="{% url 'monitoring:monitor_toggle' monitor.pk %}">{% csrf_token %}<button class="button" type="submit">{% if monitor.enabled %}{% include "monitoring/_icon.html" with name="pause" %} Disable{% else %}{% include "monitoring/_icon.html" with name="play" %} Enable{% endif %}</button></form>
     </div>
   </header>
 
+  {% if check_now %}
+  <div class="alert alert-info check-progress" id="check-progress" role="status" aria-live="polite"
+       data-status-url="{% url 'monitoring:monitor_check_status' monitor.pk %}"
+       data-timeout="{{ monitor.timeout_seconds }}" data-elapsed="{{ check_now.elapsed_seconds }}">
+    <div class="check-progress-line">
+      {% include "monitoring/_icon.html" with name="refresh-cw" extra_class="icon-spin" %}
+      <strong data-check-phase>Waiting for the checker to pick up this check…</strong>
+    </div>
+    <progress class="check-progress-bar" max="100" data-check-bar></progress>
+    <p class="check-progress-hint" data-check-hint>This page updates by itself as soon as the result is in. The site gets up to {{ monitor.timeout_seconds }} seconds to answer.</p>
+    <a class="check-progress-refresh" href="{{ request.get_full_path }}" data-check-refresh hidden>Refresh now</a>
+  </div>
+  <script src="{% static 'check-progress.js' %}" defer></script>
+  {% endif %}
   {% if monitor.last_error %}<div class="alert alert-error"><strong>Latest error:</strong> {{ monitor.last_error }}</div>{% endif %}
   {% for warning in open_warnings %}<div class="alert alert-warning">{% include "monitoring/_icon.html" with name="triangle-alert" %} <strong>{{ warning.get_kind_display }}:</strong> {{ warning.detail }} <span class="muted">Since {{ warning.opened_at|date:"M j, H:i" }}.</span></div>{% endfor %}
 
