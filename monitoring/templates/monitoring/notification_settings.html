@@ -1,4 +1,5 @@
 {% extends "monitoring/base.html" %}
+{% load kvn_notify %}
 
 {% block title %}Notifications · Uptime Monitor{% endblock %}
 
@@ -12,17 +13,9 @@
     </div>
   </div>
 
-  <section
-    id="push-settings"
-    class="card form-card"
-    data-public-key="{{ vapid_public_key }}"
-    data-subscribe-url="{% url 'monitoring:push_subscription_create' %}"
-    data-unsubscribe-url="{% url 'monitoring:push_subscription_delete' %}"
-    data-test-url="{% url 'monitoring:push_notification_test' %}"
-  >
-    <form id="push-csrf-form">{% csrf_token %}</form>
+  <section id="push-settings" class="card form-card" data-enabled="{{ web_push_enabled|yesno:'true,false' }}">
     {% if web_push_enabled %}
-      <p>Permission is granted per browser profile. Install the PWA from the private Tailscale address, then enable alerts on each device you want to receive them.</p>
+      <p>Permission is granted per browser profile. Install the PWA, then enable alerts on each device you want to receive them.</p>
       <div class="actions push-actions">
         <button id="push-enable" class="button button-primary" type="button">Enable on this device</button>
         <button id="push-disable" class="button" type="button">Disable on this device</button>
@@ -39,13 +32,14 @@
     {% if subscriptions %}
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Device</th><th>Status</th><th>Last registered</th></tr></thead>
+          <thead><tr><th>Device</th><th>Status</th><th>Registered</th><th>Last alert delivered</th></tr></thead>
           <tbody>
             {% for subscription in subscriptions %}
             <tr>
-              <td>{{ subscription.device_label|default:"Browser" }}</td>
+              <td title="{{ subscription.user_agent }}">{{ subscription.user_agent|default:"Browser"|truncatechars:48 }}</td>
               <td>{% if subscription.active %}<span class="badge badge-up">ACTIVE</span>{% else %}<span class="badge badge-disabled">INACTIVE</span>{% endif %}</td>
-              <td>{{ subscription.last_seen_at|date:"Y-m-d H:i T" }}</td>
+              <td>{{ subscription.created_at|date:"Y-m-d H:i T" }}</td>
+              <td>{{ subscription.last_success_at|date:"Y-m-d H:i T"|default:"—" }}</td>
             </tr>
             {% endfor %}
           </tbody>
@@ -56,6 +50,7 @@
     {% endif %}
   </section>
 
-  <p class="help notification-note">A DOWN/RECOVERY push accepted by at least one device suppresses email. If no device accepts it, the persisted email fallback is queued automatically.</p>
+  <p class="help notification-note">A DOWN/RECOVERY push accepted by at least one device suppresses email. If no device accepts it, an email goes to the alert address automatically.</p>
 </main>
+{% if web_push_enabled %}{% kvn_notify_scripts %}{% endif %}
 {% endblock %}

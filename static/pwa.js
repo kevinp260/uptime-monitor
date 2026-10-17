@@ -16,12 +16,6 @@ if ("serviceWorker" in navigator) {
   });
 }
 
-function base64UrlToUint8Array(value) {
-  const padding = "=".repeat((4 - (value.length % 4)) % 4);
-  const decoded = atob((value + padding).replace(/-/g, "+").replace(/_/g, "/"));
-  return Uint8Array.from(decoded, (character) => character.charCodeAt(0));
-}
-
 function pushRoot() {
   return document.getElementById("push-settings");
 }
@@ -33,77 +27,49 @@ function setPushStatus(message, isError = false) {
   status.classList.toggle("text-down", isError);
 }
 
-function csrfToken() {
-  const input = document.querySelector("#push-csrf-form input[name=csrfmiddlewaretoken]");
-  return input ? input.value : "";
-}
-
-async function postPushJson(url, payload) {
-  const response = await fetch(url, {
-    method: "POST",
-    credentials: "same-origin",
-    headers: {
-      "Content-Type": "application/json",
-      "X-CSRFToken": csrfToken(),
-    },
-    body: JSON.stringify(payload),
-  });
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(result.error || "The server rejected the request.");
-  return result;
+// Subscribing, unsubscribing and the test push go through kvn-notify's client,
+// loaded on the notifications page by {% kvn_notify_scripts %}.
+function pushClient() {
+  return window.kvnNotify && window.kvnNotify.client;
 }
 
 async function refreshPushControls() {
-  const registration = serviceWorkerRegistration || (await navigator.serviceWorker.ready);
-  const subscription = await registration.pushManager.getSubscription();
+  const subscribed = await pushClient().isSubscribed();
   const enable = document.getElementById("push-enable");
   const disable = document.getElementById("push-disable");
   const test = document.getElementById("push-test");
-  if (enable) enable.disabled = Boolean(subscription);
-  if (disable) disable.disabled = !subscription;
-  if (test) test.disabled = !subscription;
-  setPushStatus(subscription ? "Notifications are enabled on this device." : "Notifications are disabled on this device.");
+  if (enable) enable.disabled = subscribed;
+  if (disable) disable.disabled = !subscribed;
+  if (test) test.disabled = !subscribed;
+  setPushStatus(subscribed ? "Notifications are enabled on this device." : "Notifications are disabled on this device.");
 }
 
 async function enablePush() {
-  const root = pushRoot();
-  const registration = serviceWorkerRegistration || (await navigator.serviceWorker.ready);
   setPushStatus("Requesting notification permission…");
-  const subscription = await registration.pushManager.subscribe({
-    userVisibleOnly: true,
-    applicationServerKey: base64UrlToUint8Array(root.dataset.publicKey),
-  });
-  const data = subscription.toJSON();
-  data.device_label = navigator.userAgentData?.platform || navigator.platform || "Browser";
-  await postPushJson(root.dataset.subscribeUrl, data);
+  await pushClient().subscribe();
   await refreshPushControls();
 }
 
 async function disablePush() {
-  const root = pushRoot();
-  const registration = serviceWorkerRegistration || (await navigator.serviceWorker.ready);
-  const subscription = await registration.pushManager.getSubscription();
-  if (!subscription) {
-    await refreshPushControls();
-    return;
-  }
-  await postPushJson(root.dataset.unsubscribeUrl, { endpoint: subscription.endpoint });
-  await subscription.unsubscribe();
+  await pushClient().unsubscribe();
   await refreshPushControls();
 }
 
 async function sendTestPush() {
-  const root = pushRoot();
-  await postPushJson(root.dataset.testUrl, {});
+  await pushClient().sendTest();
   setPushStatus("Test notification queued. It should arrive shortly.");
 }
 
 function initialisePushControls() {
   const root = pushRoot();
-  if (!root || !root.dataset.publicKey) return;
-  if (!("PushManager" in window) || !("Notification" in window)) {
+  if (!root || root.dataset.enabled !== "true") return;
+  const client = pushClient();
+  if (!client || client.permission() === "unsupported") {
     setPushStatus("This browser does not support Web Push.", true);
     return;
+  }
+  if (client.permission() === "denied") {
+    setPushStatus("Notifications are blocked for this site in the browser settings.", true);
   }
 
   document.getElementById("push-enable")?.addEventListener("click", () => {
