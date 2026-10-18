@@ -123,6 +123,21 @@ STORAGES = {
 }
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+# Shared by all gunicorn workers, so the login limits below count each attempt
+# once (Django's default in-memory cache is per process). The table is created
+# by migration monitoring.0010.
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.db.DatabaseCache",
+        "LOCATION": "uptime_cache",
+    }
+}
+
+# Wrong-password limits on the login page (config/login_limits.py).
+LOGIN_FAILURE_LIMIT = int(os.getenv("LOGIN_FAILURE_LIMIT", "5"))  # per username
+LOGIN_FAILURE_LIMIT_ALL_USERS = int(os.getenv("LOGIN_FAILURE_LIMIT_ALL_USERS", "20"))
+LOGIN_LOCKOUT_SECONDS = int(os.getenv("LOGIN_LOCKOUT_SECONDS", str(15 * 60)))
+
 LOGIN_URL = "two_factor:login"
 LOGIN_REDIRECT_URL = "monitoring:dashboard"
 LOGOUT_REDIRECT_URL = "two_factor:login"
