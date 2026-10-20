@@ -232,6 +232,9 @@ KVN_NOTIFY = {
     "PERMISSION": "monitoring.access.verified_user",
     "PUSH_TIMEOUT": WEB_PUSH_TIMEOUT,
     "EMAIL": {"FROM": DEFAULT_FROM_EMAIL, "BRAND_NAME": "Uptime Monitor"},
+    # kvn-notify 1.0 removes a user's devices when their password changes; keep
+    # them, as before the upgrade, so incident alerts don't silently stop.
+    "REMOVE_DEVICES_ON_PASSWORD_CHANGE": False,
 }
 
 REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379/0")
