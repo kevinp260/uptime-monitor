@@ -4,7 +4,7 @@
   "poll_interval_seconds": 60,
   "submit_interval_seconds": 10,
   "max_batch_size": 500,
-  "user_agent": "SelfHostedUptimeMonitor/1.0 (agent: Frankfurt)",
+  "user_agent": "SelfHostedUptimeMonitor/1.0",
   "allow_private_targets": false,
   "content_max_bytes": 131072,
   "max_redirects": 10,
