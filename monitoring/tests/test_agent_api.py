@@ -125,7 +125,8 @@ class ConfigTests(AgentApiTestCase):
         self.assertEqual([m["name"] for m in config["monitors"]], ["On"])
         self.assertEqual(config["monitors"][0]["keyword_present"], "Sign in")
         self.assertEqual(config["agent"]["name"], "Frankfurt")
-        self.assertIn("(agent: Frankfurt)", config["user_agent"])
+        self.assertEqual(config["user_agent"], "SelfHostedUptimeMonitor/1.0")
+        self.assertNotIn("Frankfurt", config["user_agent"])
 
     def test_etag_allows_cheap_polling(self):
         create_monitor()

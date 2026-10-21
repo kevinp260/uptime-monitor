@@ -84,7 +84,9 @@ def build_config(agent):
         "poll_interval_seconds": settings.AGENT_CONFIG_POLL_SECONDS,
         "submit_interval_seconds": SUBMIT_INTERVAL_SECONDS,
         "max_batch_size": settings.AGENT_MAX_BATCH,
-        "user_agent": f"{USER_AGENT} (agent: {agent.name})",
+        # Same User-Agent as the primary checker: monitored sites should not learn
+        # which location ran a check. The location is recorded on our side only.
+        "user_agent": USER_AGENT,
         "allow_private_targets": settings.ALLOW_PRIVATE_TARGETS,
         "content_max_bytes": settings.CONTENT_CHECK_MAX_BYTES,
         "max_redirects": MAX_REDIRECTS,
