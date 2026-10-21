@@ -17,7 +17,7 @@ import (
 )
 
 // Test servers listen on 127.0.0.1, so most tests allow private targets.
-var testOpts = Options{UserAgent: "SelfHostedUptimeMonitor/1.0 (agent: test)", MaxRedirects: 10, ContentMaxBytes: 4096, AllowPrivate: true}
+var testOpts = Options{UserAgent: "SelfHostedUptimeMonitor/1.0", MaxRedirects: 10, ContentMaxBytes: 4096, AllowPrivate: true}
 
 func monitor(url string) api.Monitor {
 	return api.Monitor{ID: 7, URL: url, TimeoutSeconds: 5, ExpectedStatusMin: 200, ExpectedStatusMax: 399, FollowRedirects: true}
