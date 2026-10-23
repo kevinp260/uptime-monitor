@@ -75,6 +75,27 @@ class ViewTests(TestCase):
         self.assertContains(response, 'href="#icon-triangle-alert"')
         self.assertContains(response, "/static/ui-icons.css")
 
+    def test_dashboard_has_instant_search_over_name_and_url(self):
+        create_monitor(name="Oddy Admin", url="https://Admin.Example.com/login/")
+        force_otp_login(self.client, self.user)
+
+        response = self.client.get(reverse("monitoring:dashboard"))
+
+        self.assertContains(response, "data-monitor-search")
+        self.assertContains(response, 'aria-label="Search monitors"')
+        self.assertContains(response, 'href="#icon-search"')
+        self.assertContains(response, 'data-search="oddy admin https://admin.example.com/login/"')
+        self.assertContains(response, "/static/monitor-search.js")
+
+    def test_dashboard_search_text_is_escaped(self):
+        create_monitor(name='Quote " <b>site</b>')
+        force_otp_login(self.client, self.user)
+
+        response = self.client.get(reverse("monitoring:dashboard"))
+
+        self.assertContains(response, 'data-search="quote &quot; &lt;b&gt;site&lt;/b&gt; ')
+        self.assertNotContains(response, "<b>site</b>")
+
     def test_security_page_uses_the_same_complete_header(self):
         force_otp_login(self.client, self.user)
 

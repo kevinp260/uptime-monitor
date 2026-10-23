@@ -1,5 +1,5 @@
 {% extends "monitoring/base.html" %}
-{% load monitoring_tags %}
+{% load monitoring_tags static %}
 {% block title %}Monitors · Uptime Monitor{% endblock %}
 {% block body_attrs %} data-autorefresh="60"{% endblock %}
 {% block content %}
@@ -36,7 +36,13 @@
 
   <section class="card table-card">
     <div class="table-toolbar">
-      <h2>Services</h2>
+      <div class="toolbar-title">
+        <h2>Services</h2>
+        <div class="monitor-search" data-monitor-search>
+          <button class="icon-button" type="button" data-search-toggle aria-controls="monitor-search-input" aria-expanded="false" aria-label="Search monitors" title="Search monitors (/)">{% include "monitoring/_icon.html" with name="search" extra_class="search-open-icon" %}{% include "monitoring/_icon.html" with name="x" extra_class="search-close-icon" %}</button>
+          <input class="field-control search-input" id="monitor-search-input" type="search" placeholder="Search name or URL" autocomplete="off" spellcheck="false" aria-label="Search monitors by name or URL" hidden>
+        </div>
+      </div>
       {% include "monitoring/_strip_legend.html" %}
     </div>
     <div class="table-wrap">
@@ -44,7 +50,7 @@
         <thead><tr><th>Service</th><th>State</th><th>Last 24 hours</th><th>Response</th><th>24h uptime</th><th>Last check</th></tr></thead>
         <tbody>
         {% for monitor in monitors %}
-          <tr class="row-{{ monitor.display_state|lower }}">
+          <tr class="row-{{ monitor.display_state|lower }}" data-search="{{ monitor.name|lower }} {{ monitor.url|lower }}">
             <td class="cell-service"><a class="service-name" href="{% url 'monitoring:monitor_detail' monitor.pk %}">{{ monitor.name }}</a><div class="subtext truncate">{{ monitor.url }}</div></td>
             <td class="cell-state">
               <span class="badge badge-{{ monitor.display_state|lower }}">{{ monitor.display_state }}</span>
@@ -61,7 +67,9 @@
         </tbody>
       </table>
     </div>
+    <p class="empty-cell search-empty" data-search-empty hidden>No monitors match your search.</p>
   </section>
+  <script src="{% static 'monitor-search.js' %}" defer></script>
   {% else %}
   <section class="card empty-state"><div class="empty-icon">{% include "monitoring/_icon.html" with name="activity" %}</div><h2>No monitors yet</h2><p>Add a public HTTP or HTTPS URL. The worker will check it on the next scheduler cycle.</p><a class="button button-primary" href="{% url 'monitoring:monitor_create' %}">{% include "monitoring/_icon.html" with name="plus" %} Add your first monitor</a></section>
   {% endif %}
