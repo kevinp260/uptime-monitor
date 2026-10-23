@@ -195,3 +195,84 @@ select.field-control,
     height: 20px;
   }
 }
+
+/* Monitors page: a search button next to the "Services" heading that opens a
+   text field and filters the rows as you type (static/monitor-search.js). */
+.toolbar-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.monitor-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  color: var(--muted);
+  background: var(--panel-2);
+  border: 1px solid #364354;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.icon-button:hover {
+  color: var(--text);
+  border-color: #53647a;
+}
+
+.icon-button:focus-visible,
+.search-input:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.icon-button .icon {
+  width: 16px;
+  height: 16px;
+}
+
+.monitor-search .search-close-icon,
+.monitor-search.is-open .search-open-icon {
+  display: none;
+}
+
+.monitor-search.is-open .search-close-icon {
+  display: inline-block;
+}
+
+.monitor-search .search-input {
+  width: min(260px, 100%);
+  min-height: 32px;
+  padding: 5px 10px;
+}
+
+.monitor-search [hidden],
+.monitor-table tr[hidden],
+.search-empty[hidden] {
+  display: none !important;
+}
+
+.search-empty {
+  margin: 0;
+}
+
+/* The button next to the field already clears and closes the search. */
+.monitor-search .search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+  display: none;
+}
