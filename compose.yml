@@ -25,16 +25,11 @@ services:
     restart: unless-stopped
     env_file: ${UPTIME_ENV_FILE:-.env}
     command: ["celery", "-A", "config", "worker", "-l", "INFO", "--concurrency=4"]
-    # The worker runs the checks. Its name lookups go to large public DNS services,
-    # tried in order, instead of the VPS provider's resolvers, whose occasional
-    # unanswered lookups showed up as DNS_ERROR on healthy sites. Docker still
-    # answers the internal names (postgres, redis). Public DNS cannot resolve
-    # Tailscale (*.ts.net) names: if a monitor ever uses one, remove these lines and
-    # set global nameservers in the Tailscale admin console instead (see README).
-    dns:
-      - 1.1.1.1
-      - 9.9.9.9
-      - 8.8.8.8
+    # The worker uses the host's DNS on purpose. Public resolvers (tried in Oct 2026)
+    # removed the occasional unanswered lookup but made checks of some domains several
+    # hundred ms slower, because every check's response time includes the lookup. An
+    # unanswered lookup is now retried once, and a second location must agree before
+    # a monitor goes DOWN, so a resolver hiccup no longer causes an alert. See README.
     depends_on:
       web:
         condition: service_healthy
