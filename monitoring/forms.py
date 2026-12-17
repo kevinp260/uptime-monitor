@@ -40,6 +40,7 @@ class MonitorForm(forms.ModelForm):
             "keyword_absent",
             "json_path",
             "json_expected",
+            "widget_label",
         ]
         help_texts = {
             "failure_threshold": "Consecutive failed checks required before declaring DOWN.",
@@ -51,6 +52,7 @@ class MonitorForm(forms.ModelForm):
             "keyword_absent": "Fail the check if the page contains this text, e.g. Maintenance. Not case-sensitive. Only the start of the page is searched (see above).",
             "json_path": "Dot-separated field in a JSON response, e.g. status, checks.database or items.0.state.",
             "json_expected": "Value the field must equal, e.g. ok, true or 200. Blank = the field must exist and not be null.",
+            "widget_label": "Public: anyone who knows the address can read this name. Use something neutral, e.g. App 1. Blank = not on the widget.",
         }
         labels = {
             "slow_threshold_ms": "Slow alert threshold (ms)",
@@ -58,6 +60,7 @@ class MonitorForm(forms.ModelForm):
             "keyword_absent": "Page must not contain",
             "json_path": "JSON field",
             "json_expected": "Expected value",
+            "widget_label": "Name on the widget",
         }
 
     def __init__(self, *args, **kwargs):
@@ -74,13 +77,14 @@ class MonitorForm(forms.ModelForm):
             "keyword_absent": "e.g. Maintenance",
             "json_path": "e.g. checks.database",
             "json_expected": "e.g. ok",
+            "widget_label": "Not shown",
         }
         for name, placeholder in placeholders.items():
             self.fields[name].widget.attrs.update({"placeholder": placeholder, "autocomplete": "off", "spellcheck": "false"})
 
     def clean(self):
         cleaned = super().clean()
-        for name in ("keyword_present", "keyword_absent", "json_path", "json_expected"):
+        for name in ("keyword_present", "keyword_absent", "json_path", "json_expected", "widget_label"):
             if isinstance(cleaned.get(name), str):
                 cleaned[name] = cleaned[name].strip()
         return cleaned
