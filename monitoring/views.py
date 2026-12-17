@@ -12,7 +12,7 @@ from django.templatetags.static import static
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_datetime
-from django.views.decorators.http import require_POST, require_safe
+from django.views.decorators.http import require_POST
 from django_otp.decorators import otp_required
 
 from monitoring.forms import MonitorForm
@@ -21,7 +21,6 @@ from monitoring.models import Agent, CheckResult, Incident, LocationStatus, Moni
 from monitoring.services import charts, stats
 from monitoring.services.health_warnings import close_warnings_quietly
 from monitoring.services.state_machine import majority, stop_monitoring
-from monitoring.services.widget_status import cached_widget_status
 from monitoring.tasks import check_monitor
 
 
@@ -29,14 +28,6 @@ from monitoring.tasks import check_monitor
 
 def healthz(request):
     return JsonResponse({"status": "ok"})
-
-
-@require_safe
-def widget_status(request):
-    """Public on purpose, like healthz: only monitors with a widget label, no private data."""
-    response = JsonResponse(cached_widget_status())
-    response["Cache-Control"] = "no-store"
-    return response
 
 
 def pwa_manifest(request):
