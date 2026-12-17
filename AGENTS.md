@@ -161,6 +161,12 @@ For the MVP:
 
 A public status page may be implemented later but must be disabled by default.
 
+One exception exists: `GET /api/widget-status` is public and read-only for the phone
+widget. A monitor is in it only when the owner gives it a widget name. Read
+`docs/decisions/0001-public-widget-status.md` before changing what it returns.
+
+Decisions like this one are recorded in `docs/decisions/`.
+
 ---
 
 # 7. Core Data Model

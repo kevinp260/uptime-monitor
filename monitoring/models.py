@@ -51,6 +51,9 @@ class Monitor(models.Model):
     keyword_absent = models.CharField(max_length=200, blank=True)
     json_path = models.CharField(max_length=200, blank=True)
     json_expected = models.CharField(max_length=200, blank=True)
+    # Opt-in to the public GET /api/widget-status, under this name only. See
+    # docs/decisions/0001-public-widget-status.md.
+    widget_label = models.CharField(max_length=24, blank=True)
 
     last_checked_at = models.DateTimeField(null=True, blank=True)
     next_check_at = models.DateTimeField(null=True, blank=True, db_index=True)
