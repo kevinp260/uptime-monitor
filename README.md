@@ -9,7 +9,7 @@ Run this monitor on a different server and failure domain from the applications 
 - VPS/server A: this uptime monitor
 - VPS/server B/C/etc.: production websites and APIs
 
-If the monitored VPS loses power, networking, or its reverse proxy, the monitor must still be alive to send the alert. This application also cannot detect the total loss of its own host, so configure one independent third-party uptime check against `https://monitor.kvn.onl/healthz`.
+If the monitored VPS loses power, networking, or its reverse proxy, the monitor must still be alive to send the alert. This application also cannot detect the total loss of its own host, so configure one independent third-party uptime check against `https://monitor.example.com/healthz`.
 
 ## What it does
 
@@ -36,7 +36,7 @@ If the monitored VPS loses power, networking, or its reverse proxy, the monitor 
 ## Architecture
 
 ```text
-Public internet -> monitor.kvn.onl/healthz -> Nginx -> Gunicorn
+Public internet -> monitor.example.com/healthz -> Nginx -> Gunicorn
 Public internet -> every other path ---------------------> 404
 
 Phone/browser -> Tailscale HTTPS -> 127.0.0.1:8080 Nginx -> Gunicorn -> PostgreSQL
@@ -55,7 +55,9 @@ The pinned deployment stack uses Django 5.2 LTS, Celery 5.6, PostgreSQL 18, Redi
 
 ## Quick production-style setup with Docker Compose
 
-Requirements: Docker Engine with the Compose plugin, Nginx, Certbot, Tailscale on the monitor host and your phone/computer, a DNS record for `monitor.kvn.onl`, and outbound access to target sites, browser push services, and your SMTP server.
+This is a self-hosted app without a public instance. Wherever this guide, `.env.example` or `deploy/nginx.conf` says `monitor.example.com`, put your own address.
+
+Requirements: Docker Engine with the Compose plugin, Nginx, Certbot, Tailscale on the monitor host and your phone/computer, a DNS record for `monitor.example.com`, and outbound access to target sites, browser push services, and your SMTP server.
 
 1. Copy and edit the environment file:
 
@@ -66,7 +68,7 @@ Requirements: Docker Engine with the Compose plugin, Nginx, Certbot, Tailscale o
 
    Put the generated value in `SECRET_KEY`. Set a strong `POSTGRES_PASSWORD` and the SMTP values. Django and the PostgreSQL container use the same `POSTGRES_*` settings, so there is no duplicate connection URL to maintain. Never commit `.env`.
 
-   Join the host to your tailnet, find its full `*.ts.net` DNS name with `tailscale status`, and replace `monitor-host.your-tailnet.ts.net` in both `ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS`. Keep the public `monitor.kvn.onl` entries because the public health probe uses them.
+   Join the host to your tailnet, find its full `*.ts.net` DNS name with `tailscale status`, and replace `monitor-host.your-tailnet.ts.net` in both `ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS`. Keep the public `monitor.example.com` entries because the public health probe uses them.
 
 2. Build and start the stack:
 
@@ -106,7 +108,7 @@ Requirements: Docker Engine with the Compose plugin, Nginx, Certbot, Tailscale o
 
 Once Tailscale Serve is active, open the private `https://…ts.net` URL in a current browser and use **Install app** or **Add to Home Screen**. The installed app opens in its own window with the Uptime Monitor icon and includes shortcuts for adding a monitor and viewing incidents where supported.
 
-If you previously installed the PWA from `https://monitor.kvn.onl`, uninstall it and install again from the private Tailscale URL. A PWA, service worker, login session, notification permission, and push subscription are all tied to their web origin; they cannot migrate from the public hostname to the private hostname.
+If you previously installed the PWA from `https://monitor.example.com`, uninstall it and install again from the private Tailscale URL. A PWA, service worker, login session, notification permission, and push subscription are all tied to their web origin; they cannot migrate from the public hostname to the private hostname.
 
 The PWA never stores authenticated dashboards, monitor results, or incident data in its cache. If the device is offline, it shows a generic connection screen rather than stale operational data. Installing or uninstalling the PWA has no effect on Celery: monitoring and alerts continue on the server.
 
@@ -117,8 +119,8 @@ docker compose ps
 docker compose logs --tail=200 web
 docker compose logs --tail=200 worker
 docker compose logs --tail=200 beat
-curl -fsS https://monitor.kvn.onl/healthz
-curl -I https://monitor.kvn.onl/
+curl -fsS https://monitor.example.com/healthz
+curl -I https://monitor.example.com/
 tailscale serve status
 ```
 
@@ -281,23 +283,23 @@ For a trusted internal network, `ALLOW_PRIVATE_TARGETS=true` allows private targ
 
 The example [Nginx configuration](deploy/nginx.conf) contains two deliberately different listeners:
 
-- Public port 80 for `monitor.kvn.onl`: ACME challenge files, exact `/healthz`, and `404` for everything else. It contains no certificate paths or port 443 listener; Certbot adds those.
+- Public port 80 for `monitor.example.com`: ACME challenge files, exact `/healthz`, and `404` for everything else. It contains no certificate paths or port 443 listener; Certbot adds those.
 - Private `127.0.0.1:8080`: the complete application, reachable only on the host and used as Tailscale Serve's upstream.
 
 ### Public health endpoint and Certbot
 
-1. Point the public DNS A/AAAA records for `monitor.kvn.onl` at this independent monitor VPS.
+1. Point the public DNS A/AAAA records for `monitor.example.com` at this independent monitor VPS.
 2. Install and enable the supplied Nginx server block, run `sudo nginx -t`, and reload Nginx.
-3. Run `sudo certbot --nginx -d monitor.kvn.onl --redirect`.
+3. Run `sudo certbot --nginx -d monitor.example.com --redirect`.
 4. Run `sudo nginx -t`, reload if needed, and verify renewal with `sudo certbot renew --dry-run`.
 5. Inspect the Certbot-created HTTPS server and retain the same exact `/healthz` proxy and catch-all `404` rule.
 
 Verify from a device that is not connected to Tailscale:
 
 ```bash
-curl -fsS https://monitor.kvn.onl/healthz
-curl -I https://monitor.kvn.onl/
-curl -I https://monitor.kvn.onl/admin/
+curl -fsS https://monitor.example.com/healthz
+curl -I https://monitor.example.com/
+curl -I https://monitor.example.com/admin/
 ```
 
 The first command must return `{"status":"ok"}`. The latter two must return `404`, not a redirect to login. Configure the independent third-party monitor against the exact health URL.
@@ -316,7 +318,7 @@ Use the `https://<node>.<tailnet>.ts.net` address printed by the command. Tailsc
 
 Tailscale access-control policy still applies to Serve. On a shared tailnet, restrict TCP 443 on this node to your identity or chosen devices in the Tailscale admin policy. Test the policy from an allowed device and from a tailnet identity/device that should be denied before relying on it.
 
-Set `ALLOWED_HOSTS` to both `monitor.kvn.onl` and the exact Tailscale DNS hostname. Add both corresponding `https://` origins to `CSRF_TRUSTED_ORIGINS`. Django trusts the proxy's HTTPS header, uses secure cookies, and emits the configured HSTS policy. The private Nginx listener adds a same-origin CSP compatible with the local PWA and push subscription calls.
+Set `ALLOWED_HOSTS` to both `monitor.example.com` and the exact Tailscale DNS hostname. Add both corresponding `https://` origins to `CSRF_TRUSTED_ORIGINS`. Django trusts the proxy's HTTPS header, uses secure cookies, and emits the configured HSTS policy. The private Nginx listener adds a same-origin CSP compatible with the local PWA and push subscription calls.
 
 This application remains secure even if a tailnet member discovers the private URL because Django authentication, TOTP, CSRF, and normal authorization still apply. Tailscale is the outer network boundary, not an authentication shortcut.
 
